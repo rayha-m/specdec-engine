@@ -5,6 +5,7 @@
 //
 // Usually you call it through scripts/generate.py, which turns your prompt
 // text into token ids for you.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -25,7 +26,9 @@ static void usage() {
         "  -k TOKENIZER.bin  print text instead of token ids\n"
         "  -n N              tokens to generate (default 30)\n"
         "  -t TEMP           temperature; 0 = always pick the top token (default 0)\n"
-        "  -s SEED           random seed for sampling (default 42)\n");
+        "  -s SEED           random seed for sampling (default 42)\n"
+        "  --no-cache        recompute the whole sequence every step (Phase 1\n"
+        "                    behaviour, kept for before/after benchmarks)\n");
 }
 
 // Pick the next token from the last row of logits.
@@ -51,6 +54,7 @@ int main(int argc, char** argv) {
     int steps = 30;
     float temp = 0.0f;
     unsigned seed = 42;
+    bool use_cache = true;
     for (int i = 1; i < argc; i++) {
         auto next = [&]() -> const char* {
             if (i + 1 >= argc) { usage(); std::exit(1); }
@@ -62,6 +66,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "-n")) steps = std::atoi(next());
         else if (!std::strcmp(argv[i], "-t")) temp = (float)std::atof(next());
         else if (!std::strcmp(argv[i], "-s")) seed = (unsigned)std::atoi(next());
+        else if (!std::strcmp(argv[i], "--no-cache")) use_cache = false;
         else { usage(); return 1; }
     }
     if (model_path.empty() || ids_str.empty()) { usage(); return 1; }
@@ -90,23 +95,55 @@ int main(int argc, char** argv) {
         std::mt19937 rng(seed);
         std::vector<float> logits;
         const int V = cfg.vocab_size;
-        auto start = std::chrono::steady_clock::now();
+        const int max_ctx = model.max_context();
+        using clock = std::chrono::steady_clock;
+        auto secs_since = [](clock::time_point t) {
+            return std::chrono::duration<double>(clock::now() - t).count();
+        };
+
+        // The most recent `keep` tokens, used when the context fills up.
+        auto tail = [&](int keep) {
+            return std::vector<int>(tokens.end() - std::min<int>(keep, (int)tokens.size()),
+                                    tokens.end());
+        };
+
+        // Prefill: run the whole prompt once. With the cache this also stores
+        // every prompt token's keys/values for the steps that follow.
+        auto t0 = clock::now();
+        model.forward(tail(max_ctx), logits);
+        double prefill_secs = secs_since(t0);
+        const float* last = logits.data() + (size_t)(model.cache_len() - 1) * V;
+        std::vector<float> next_logits(last, last + V);
+
+        // Decode: one new token per step.
+        auto t1 = clock::now();
         for (int s = 0; s < steps; s++) {
-            // Keep only the most recent max_seq_len tokens as context.
-            std::vector<int> ctx = tokens;
-            if ((int)ctx.size() > cfg.max_seq_len)
-                ctx.erase(ctx.begin(), ctx.end() - cfg.max_seq_len);
-            model.forward(ctx, logits);
-            float* last = logits.data() + (ctx.size() - 1) * (size_t)V;
-            int next_id = pick_token(last, V, temp, rng);
+            int next_id = pick_token(next_logits.data(), V, temp, rng);
             tokens.push_back(next_id);
             emit(next_id);
+            if (s == steps - 1) break;  // no need to score after the last token
+
+            if (!use_cache) {
+                // Phase 1 behaviour: re-run the entire sequence from scratch.
+                model.forward(tail(max_ctx), logits);
+            } else if (model.cache_len() < max_ctx) {
+                // Only the one new token is computed; the rest comes from the cache.
+                model.forward_step({next_id}, logits);
+            } else {
+                // Cache full: GPT-2 positions are absolute, so we can't just
+                // slide the window. Restart from the most recent half.
+                model.forward(tail(max_ctx / 2), logits);
+            }
+            last = logits.data() + (logits.size() / V - 1) * (size_t)V;
+            next_logits.assign(last, last + V);
         }
-        double secs = std::chrono::duration<double>(
-                          std::chrono::steady_clock::now() - start).count();
+        double decode_secs = secs_since(t1);
         std::printf("\n");
-        std::fprintf(stderr, "generated %d tokens in %.2fs (%.1f ms/token, %.2f tokens/s)\n",
-                     steps, secs, 1000.0 * secs / steps, steps / secs);
+        std::fprintf(stderr, "prompt: %d tokens in %.0f ms\n",
+                     (int)tokens.size() - steps, 1000.0 * prefill_secs);
+        std::fprintf(stderr, "generated %d tokens in %.2fs (%.1f ms/token, %.2f tokens/s)%s\n",
+                     steps, decode_secs, 1000.0 * decode_secs / steps,
+                     steps / decode_secs, use_cache ? "" : " [no cache]");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
         return 1;

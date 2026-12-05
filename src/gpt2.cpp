@@ -1,6 +1,7 @@
 // gpt2.cpp — model loading and the forward pass.
 #include "gpt2.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
@@ -27,7 +28,7 @@ static size_t expected_param_count(const Config& c) {
     return V * C + T * C + c.n_layer * per_layer + 2 * C;
 }
 
-GPT2::GPT2(const std::string& path) {
+GPT2::GPT2(const std::string& path, int max_context) {
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) throw std::runtime_error("cannot open model file: " + path);
 
@@ -73,52 +74,75 @@ GPT2::GPT2(const std::string& path) {
     }
     lnf_w_ = take(C);
     lnf_b_ = take(C);
+
+    capacity_ = (max_context > 0 && max_context < cfg_.max_seq_len) ? max_context
+                                                                    : cfg_.max_seq_len;
+    kv_cache_.assign((size_t)cfg_.n_layer * 2 * capacity_ * C, 0.0f);
 }
 
-void GPT2::forward(const std::vector<int>& tokens, std::vector<float>& logits) {
-    const int T = (int)tokens.size();
-    const int C = cfg_.n_embd, V = cfg_.vocab_size;
-    if (T == 0) throw std::runtime_error("forward() needs at least one token");
-    if (T > cfg_.max_seq_len) throw std::runtime_error("sequence too long");
+void GPT2::rollback(int len) {
+    if (len < 0 || len > pos_) throw std::runtime_error("rollback length out of range");
+    pos_ = len;  // later forward_steps simply overwrite the dropped slots
+}
 
-    // Working buffers ("activations").
-    std::vector<float> x((size_t)T * C);       // the residual stream
-    std::vector<float> h((size_t)T * C);       // layernorm output
-    std::vector<float> qkv((size_t)T * 3 * C);
-    std::vector<float> att((size_t)T * C);
-    std::vector<float> tmp((size_t)T * C);
-    std::vector<float> fc((size_t)T * 4 * C);
+void GPT2::forward_step(const std::vector<int>& new_tokens,
+                        std::vector<float>& logits) {
+    const int n = (int)new_tokens.size();
+    const int start = pos_;  // position of the first new token
+    const int C = cfg_.n_embd, V = cfg_.vocab_size;
+    if (n == 0) throw std::runtime_error("forward_step() needs at least one token");
+    if (start + n > capacity_) throw std::runtime_error("context is full");
+
+    // Working buffers ("activations") for the n new tokens only.
+    std::vector<float> x((size_t)n * C);       // the residual stream
+    std::vector<float> h((size_t)n * C);       // layernorm output
+    std::vector<float> qkv((size_t)n * 3 * C);
+    std::vector<float> att((size_t)n * C);
+    std::vector<float> tmp((size_t)n * C);
+    std::vector<float> fc((size_t)n * 4 * C);
 
     // 1. Embed: each token's vector + its position's vector.
-    for (int t = 0; t < T; t++) {
-        const int id = tokens[t];
+    for (int i = 0; i < n; i++) {
+        const int id = new_tokens[i];
         if (id < 0 || id >= V) throw std::runtime_error("token id out of range");
         const float* te = wte_ + (size_t)id * C;
-        const float* pe = wpe_ + (size_t)t * C;
-        for (int i = 0; i < C; i++) x[(size_t)t * C + i] = te[i] + pe[i];
+        const float* pe = wpe_ + (size_t)(start + i) * C;
+        for (int c = 0; c < C; c++) x[(size_t)i * C + c] = te[c] + pe[c];
     }
 
     // 2. Run every transformer block.
-    for (const Layer& L : layers_) {
+    for (int l = 0; l < cfg_.n_layer; l++) {
+        const Layer& L = layers_[l];
+        float* kc = k_cache(l);
+        float* vc = v_cache(l);
+
         // Attention sub-block: x = x + proj(attention(qkv(layernorm(x))))
-        layernorm(h.data(), x.data(), L.ln1_w, L.ln1_b, T, C);
-        matmul(qkv.data(), h.data(), L.attn_w, L.attn_b, T, C, 3 * C);
-        attention(att.data(), qkv.data(), T, C, cfg_.n_head);
-        matmul(tmp.data(), att.data(), L.proj_w, L.proj_b, T, C, C);
+        layernorm(h.data(), x.data(), L.ln1_w, L.ln1_b, n, C);
+        matmul(qkv.data(), h.data(), L.attn_w, L.attn_b, n, C, 3 * C);
+        // Save the new tokens' keys and values into the cache...
+        for (int i = 0; i < n; i++) {
+            const float* row = qkv.data() + (size_t)i * 3 * C;
+            std::copy(row + C, row + 2 * C, kc + (size_t)(start + i) * C);
+            std::copy(row + 2 * C, row + 3 * C, vc + (size_t)(start + i) * C);
+        }
+        // ...then attend over everything cached so far (old tokens + new).
+        attention(att.data(), qkv.data(), 3 * C, kc, vc, start, n, C, cfg_.n_head);
+        matmul(tmp.data(), att.data(), L.proj_w, L.proj_b, n, C, C);
         residual_add(x.data(), tmp.data(), x.size());
 
         // MLP sub-block: x = x + fcproj(gelu(fc(layernorm(x))))
-        layernorm(h.data(), x.data(), L.ln2_w, L.ln2_b, T, C);
-        matmul(fc.data(), h.data(), L.fc_w, L.fc_b, T, C, 4 * C);
+        layernorm(h.data(), x.data(), L.ln2_w, L.ln2_b, n, C);
+        matmul(fc.data(), h.data(), L.fc_w, L.fc_b, n, C, 4 * C);
         gelu(fc.data(), fc.size());
-        matmul(tmp.data(), fc.data(), L.fcproj_w, L.fcproj_b, T, 4 * C, C);
+        matmul(tmp.data(), fc.data(), L.fcproj_w, L.fcproj_b, n, 4 * C, C);
         residual_add(x.data(), tmp.data(), x.size());
     }
+    pos_ += n;
 
     // 3. Final layernorm, then score every vocabulary token.
-    layernorm(h.data(), x.data(), lnf_w_, lnf_b_, T, C);
-    logits.resize((size_t)T * V);
-    matmul_transposed(logits.data(), h.data(), wte_, T, C, V);
+    layernorm(h.data(), x.data(), lnf_w_, lnf_b_, n, C);
+    logits.resize((size_t)n * V);
+    matmul_transposed(logits.data(), h.data(), wte_, n, C, V);
 }
 
 }  // namespace gpt

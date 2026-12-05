@@ -32,11 +32,19 @@ void gelu(float* x, size_t n);
 // In-place softmax over n values: exp(x - max) / sum.
 void softmax_inplace(float* x, int n);
 
-// Causal multi-head self-attention.
-// qkv[T, 3C] holds the query, key and value vectors for every token, side by
-// side. out[T, C] gets the attention output. "Causal" = token t can only look
-// at tokens 0..t, never the future.
-void attention(float* out, const float* qkv, int T, int C, int n_head);
+// Causal multi-head self-attention over a KV cache.
+//
+// We are processing n NEW tokens that sit at positions start .. start+n-1.
+//   q        [n, q_stride]  query vectors of the new tokens (first C floats
+//                           of each row are used; q_stride lets us point
+//                           straight into the [n, 3C] qkv buffer)
+//   k_cache  [start+n, C]   keys for EVERY token so far, including the new ones
+//   v_cache  [start+n, C]   values, same layout
+//   out      [n, C]         attention output for the new tokens
+// "Causal" = the token at position t only looks at positions 0..t.
+void attention(float* out, const float* q, int q_stride,
+               const float* k_cache, const float* v_cache,
+               int start, int n, int C, int n_head);
 
 // x[i] += y[i]  (the "residual connection" around each block).
 void residual_add(float* x, const float* y, size_t n);

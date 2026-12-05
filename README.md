@@ -3,13 +3,13 @@
 A GPT-2 inference engine written from scratch in C++, with no ML libraries.
 It is the first stage of a speculative-decoding engine with custom CUDA kernels.
 
-**Status: Phase 1 of 6, a CPU forward pass verified against HuggingFace.**
+**Status: Phase 2 of 6, KV-cached CPU inference verified against HuggingFace.**
 
 | Phase | What | Status |
 |---|---|---|
 | 1 | GPT-2 forward pass in C++ (CPU), tested against a reference | ✅ |
-| 2 | KV cache + sampling, tokens/sec benchmarks | next |
-| 3 | CUDA kernels (matmul, softmax, layernorm, fused attention) | |
+| 2 | KV cache with rollback, multi-core CPU, benchmarks | ✅ |
+| 3 | CUDA kernels (matmul, softmax, layernorm, fused attention) | next |
 | 4 | Speculative decoding: GPT-2 small drafts, GPT-2 XL verifies | |
 | 5 | FastAPI streaming server, Docker | |
 | 6 | TypeScript/React playground showing accepted/rejected drafts live | |
@@ -28,6 +28,32 @@ token ids ─► embeddings (token + position)
 - `scripts/export_gpt2.py`: converts HuggingFace's GPT-2 into our binary format
 - `scripts/reference_numpy.py`: a second implementation, in NumPy, used only for testing
 
+## KV cache
+
+Without a cache, generating token *n* re-runs the model over all *n* tokens,
+so each new token gets slower. With it, every layer stores each token's
+attention **keys and values** the first time it sees them; a new token then
+computes only itself and reads the rest from the cache.
+
+`GPT2::rollback(len)` throws away cached tokens after position `len`.
+Speculative decoding (Phase 4) needs this: when the big model rejects the
+draft model's guesses, those tokens are rolled back.
+
+## Speed
+
+`python scripts/benchmark.py` runs the same greedy generation under each
+setup and checks that all of them produce identical tokens.
+
+Model: `gpt2` · 32 generated tokens · median of 3 runs · arm64 Darwin, 8 cores
+
+| Setup | tokens/s | speedup |
+|---|---:|---:|
+| no KV cache | 0.69 | 1.0× |
+| KV cache | 6.35 | 9.2× |
+| KV cache + 8 threads | 10.61 | 15.4× |
+
+Identical output across all setups: yes
+
 ## Correctness
 
 Every change is checked by tests that compare outputs value by value:
@@ -39,7 +65,11 @@ Every change is checked by tests that compare outputs value by value:
   GELU constant in its 3rd decimal place makes this test fail.)
 - **`gpt2_vs_huggingface`**: the real GPT-2 must match HuggingFace's logits
   within 0.001 + 0.01% at every position, and pick the same top token at
-  every position.
+  every position (measured max difference: 3.7×10⁻⁴).
+
+Both model tests check three code paths against the reference: the whole
+sequence at once, one token at a time through the KV cache, and after a
+rollback that discards deliberately wrong tokens.
 
 ## Build and run
 

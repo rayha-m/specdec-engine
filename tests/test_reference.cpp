@@ -3,18 +3,82 @@
 //
 //   ./build/test_reference models/gpt2.bin models/gpt2_ref.bin
 //
-// Passes when every logit is within atol + rtol * |reference| and the top
-// predicted token matches at every position.
+// The same reference is checked three ways, because the KV cache gives three
+// different code paths to the same answer:
+//   1. all at once      : the whole sequence in one forward pass
+//   2. token by token   : one forward_step per token, reading the KV cache
+//   3. after rollback   : run everything, roll back to the middle, re-run the
+//                         second half (what speculative decoding will do)
+// Each passes when every logit is within atol + rtol * |reference| and the
+// top predicted token matches at every position.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "gpt2.h"
 
 static constexpr int32_t kRefMagic = 0x52454631;  // "REF1"
+
+struct Ref {
+    std::vector<int> tokens;
+    std::vector<float> logits;  // [T, V]
+    int V = 0;
+};
+
+static Ref load_ref(const char* path) {
+    FILE* f = std::fopen(path, "rb");
+    if (!f) throw std::runtime_error(std::string("cannot open ") + path);
+    int32_t head[3];
+    if (std::fread(head, sizeof(int32_t), 3, f) != 3 || head[0] != kRefMagic) {
+        std::fclose(f);
+        throw std::runtime_error("not a reference file");
+    }
+    Ref r;
+    const int T = head[1];
+    r.V = head[2];
+    std::vector<int32_t> t32(T);
+    r.logits.resize((size_t)T * r.V);
+    bool ok = std::fread(t32.data(), sizeof(int32_t), T, f) == (size_t)T &&
+              std::fread(r.logits.data(), sizeof(float), r.logits.size(), f) == r.logits.size();
+    std::fclose(f);
+    if (!ok) throw std::runtime_error("reference file truncated");
+    r.tokens.assign(t32.begin(), t32.end());
+    return r;
+}
+
+// Compares got[T, V] with the reference and prints one summary line.
+static bool compare(const char* label, const std::vector<float>& got, const Ref& ref,
+                    double atol, double rtol) {
+    const int T = (int)ref.tokens.size(), V = ref.V;
+    if (got.size() != ref.logits.size()) {
+        std::printf("%-15s FAIL (wrong output size)\n", label);
+        return false;
+    }
+    double max_abs = 0, worst_ratio = 0;
+    int argmax_mismatch = 0;
+    for (int t = 0; t < T; t++) {
+        const float* a = got.data() + (size_t)t * V;
+        const float* r = ref.logits.data() + (size_t)t * V;
+        int am = 0, rm = 0;
+        for (int v = 0; v < V; v++) {
+            double d = std::fabs((double)a[v] - r[v]);
+            double allowed = atol + rtol * std::fabs(r[v]);
+            if (d > max_abs) max_abs = d;
+            if (d / allowed > worst_ratio) worst_ratio = d / allowed;
+            if (a[v] > a[am]) am = v;
+            if (r[v] > r[rm]) rm = v;
+        }
+        if (am != rm) argmax_mismatch++;
+    }
+    bool pass = worst_ratio <= 1.0 && argmax_mismatch == 0;
+    std::printf("%-15s max |cpp - ref| = %-9.3g (%.2f of tolerance)  top-token mismatches: %d/%d  %s\n",
+                label, max_abs, worst_ratio, argmax_mismatch, T, pass ? "PASS" : "FAIL");
+    return pass;
+}
 
 int main(int argc, char** argv) {
     if (argc < 3) {
@@ -24,50 +88,46 @@ int main(int argc, char** argv) {
     const double atol = argc > 3 ? std::atof(argv[3]) : 1e-3;
     const double rtol = argc > 4 ? std::atof(argv[4]) : 1e-4;
     try {
-        FILE* f = std::fopen(argv[2], "rb");
-        if (!f) throw std::runtime_error(std::string("cannot open ") + argv[2]);
-        int32_t head[3];
-        if (std::fread(head, sizeof(int32_t), 3, f) != 3 || head[0] != kRefMagic)
-            throw std::runtime_error("not a reference file");
-        const int T = head[1], V = head[2];
-        std::vector<int> tokens(T);
-        std::vector<int32_t> t32(T);
-        std::vector<float> ref((size_t)T * V);
-        bool ok = std::fread(t32.data(), sizeof(int32_t), T, f) == (size_t)T &&
-                  std::fread(ref.data(), sizeof(float), ref.size(), f) == ref.size();
-        std::fclose(f);
-        if (!ok) throw std::runtime_error("reference file truncated");
-        for (int i = 0; i < T; i++) tokens[i] = t32[i];
-
+        Ref ref = load_ref(argv[2]);
+        const int T = (int)ref.tokens.size(), V = ref.V;
         gpt::GPT2 model(argv[1]);
         if (model.config().vocab_size != V)
             throw std::runtime_error("model and reference disagree on vocab size");
-        std::vector<float> logits;
-        model.forward(tokens, logits);
-
-        double max_abs = 0, worst_ratio = 0;
-        int argmax_mismatch = 0;
-        for (int t = 0; t < T; t++) {
-            const float* a = logits.data() + (size_t)t * V;
-            const float* r = ref.data() + (size_t)t * V;
-            int am = 0, rm = 0;
-            for (int v = 0; v < V; v++) {
-                double d = std::fabs((double)a[v] - r[v]);
-                double allowed = atol + rtol * std::fabs(r[v]);
-                if (d > max_abs) max_abs = d;
-                if (d / allowed > worst_ratio) worst_ratio = d / allowed;
-                if (a[v] > a[am]) am = v;
-                if (r[v] > r[rm]) rm = v;
-            }
-            if (am != rm) argmax_mismatch++;
-        }
         std::printf("positions: %d, vocab: %d\n", T, V);
-        std::printf("max |cpp - ref| = %.3g  (worst = %.2f of allowed tolerance)\n",
-                    max_abs, worst_ratio);
-        std::printf("top-token mismatches: %d of %d\n", argmax_mismatch, T);
-        bool pass = worst_ratio <= 1.0 && argmax_mismatch == 0;
-        std::printf(pass ? "PASS\n" : "FAIL\n");
-        return pass ? 0 : 1;
+        bool all_pass = true;
+
+        // 1. all at once
+        std::vector<float> full;
+        model.forward(ref.tokens, full);
+        all_pass &= compare("all at once", full, ref, atol, rtol);
+
+        // 2. token by token through the KV cache
+        std::vector<float> stepped, step_logits;
+        model.reset();
+        for (int t = 0; t < T; t++) {
+            model.forward_step({ref.tokens[t]}, step_logits);
+            stepped.insert(stepped.end(), step_logits.begin(), step_logits.end());
+        }
+        all_pass &= compare("token by token", stepped, ref, atol, rtol);
+
+        // 3. run everything, roll back to the middle, redo the second half.
+        //    We first feed GARBAGE tokens after the midpoint so that, if
+        //    rollback didn't really discard them, the result would be wrong.
+        const int mid = T / 2;
+        std::vector<float> first, second;
+        model.reset();
+        std::vector<int> head(ref.tokens.begin(), ref.tokens.begin() + mid);
+        std::vector<int> rest(ref.tokens.begin() + mid, ref.tokens.end());
+        model.forward_step(head, first);
+        std::vector<int> garbage(rest.size(), 0);
+        model.forward_step(garbage, second);
+        model.rollback(mid);
+        model.forward_step(rest, second);
+        first.insert(first.end(), second.begin(), second.end());
+        all_pass &= compare("after rollback", first, ref, atol, rtol);
+
+        std::printf(all_pass ? "PASS\n" : "FAIL\n");
+        return all_pass ? 0 : 1;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
         return 1;

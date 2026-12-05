@@ -13,18 +13,40 @@ struct Config {
     int n_embd;       // embedding size C (768 small, 1600 XL)
 };
 
+// The model keeps a KV cache: for every token it has already processed, it
+// stores that token's attention keys and values in every layer. A new token
+// then only needs its OWN computation plus a look-up into the cache, instead
+// of re-running the whole sequence.
 class GPT2 {
 public:
     // Reads a .bin file written by scripts/gpt2_format.py. Throws on error.
-    explicit GPT2(const std::string& path);
+    // max_context limits the KV cache size (0 = the model's max, 1024).
+    explicit GPT2(const std::string& path, int max_context = 0);
 
     const Config& config() const { return cfg_; }
     size_t num_parameters() const { return params_.size(); }
+    int max_context() const { return capacity_; }
 
-    // Runs the full model over `tokens` and fills `logits` with [T, vocab]
-    // scores: row t is the model's prediction for the token AFTER tokens[t].
-    // Phase 1 recomputes everything on every call (no KV cache yet).
-    void forward(const std::vector<int>& tokens, std::vector<float>& logits);
+    // ---- incremental (KV-cached) API ----
+
+    // Number of tokens currently in the cache.
+    int cache_len() const { return pos_; }
+    // Forget everything; the next forward_step starts a new sequence.
+    void reset() { pos_ = 0; }
+    // Keep only the first `len` cached tokens and drop the rest. Speculative
+    // decoding (Phase 4) uses this to throw away rejected draft tokens.
+    void rollback(int len);
+    // Appends `new_tokens` to the sequence and fills `logits` with
+    // [new_tokens.size(), vocab]: row i predicts the token AFTER new_tokens[i].
+    void forward_step(const std::vector<int>& new_tokens, std::vector<float>& logits);
+
+    // ---- convenience ----
+
+    // Runs a whole sequence from scratch: reset() + forward_step(tokens).
+    void forward(const std::vector<int>& tokens, std::vector<float>& logits) {
+        reset();
+        forward_step(tokens, logits);
+    }
 
 private:
     // Pointers into params_ for one transformer block.
@@ -43,6 +65,13 @@ private:
     const float* wpe_ = nullptr; // [max_seq_len, C] position embeddings
     std::vector<Layer> layers_;
     const float *lnf_w_ = nullptr, *lnf_b_ = nullptr;  // final layernorm
+
+    // KV cache: per layer, keys then values, each [capacity_, C].
+    std::vector<float> kv_cache_;
+    int capacity_ = 0;  // max tokens the cache can hold
+    int pos_ = 0;       // tokens currently cached
+    float* k_cache(int layer) { return kv_cache_.data() + (size_t)layer * 2 * capacity_ * cfg_.n_embd; }
+    float* v_cache(int layer) { return k_cache(layer) + (size_t)capacity_ * cfg_.n_embd; }
 };
 
 }  // namespace gpt

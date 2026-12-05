@@ -12,8 +12,19 @@ add_library(engine src/ops.cpp src/gpt2.cpp src/tokenizer.cpp)
 target_include_directories(engine PUBLIC include)
 target_compile_options(engine PRIVATE -Wall -Wextra)
 
-# OpenMP spreads work across CPU cores. Optional: Apple's clang doesn't ship
-# it (brew install libomp adds it); without it everything runs on one core.
+# OpenMP spreads work across CPU cores. Optional: without it everything runs
+# on one core. Apple's compiler supports OpenMP but doesn't ship the library;
+# `brew install libomp` adds it, and the block below points CMake at it.
+if(APPLE AND NOT OpenMP_CXX_FLAGS)
+  execute_process(COMMAND brew --prefix libomp
+                  OUTPUT_VARIABLE LIBOMP_PREFIX
+                  OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if(LIBOMP_PREFIX AND EXISTS "${LIBOMP_PREFIX}/lib/libomp.dylib")
+    set(OpenMP_CXX_FLAGS "-Xpreprocessor -fopenmp -I${LIBOMP_PREFIX}/include")
+    set(OpenMP_CXX_LIB_NAMES "omp")
+    set(OpenMP_omp_LIBRARY "${LIBOMP_PREFIX}/lib/libomp.dylib")
+  endif()
+endif()
 find_package(OpenMP)
 if(OpenMP_CXX_FOUND)
   target_link_libraries(engine PUBLIC OpenMP::OpenMP_CXX)
