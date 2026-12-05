@@ -13,10 +13,14 @@
 #include <memory>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "gpt2.h"
+#ifdef SPECDEC_CUDA
+#include "gpt2_cuda.h"
+#endif
 #include "ops.h"
 #include "tokenizer.h"
 
@@ -28,7 +32,8 @@ static void usage() {
         "  -t TEMP           temperature; 0 = always pick the top token (default 0)\n"
         "  -s SEED           random seed for sampling (default 42)\n"
         "  --no-cache        recompute the whole sequence every step (Phase 1\n"
-        "                    behaviour, kept for before/after benchmarks)\n");
+        "                    behaviour, kept for before/after benchmarks)\n"
+        "  --gpu             run on the NVIDIA GPU (needs a CUDA build)\n");
 }
 
 // Pick the next token from the last row of logits.
@@ -55,6 +60,7 @@ int main(int argc, char** argv) {
     float temp = 0.0f;
     unsigned seed = 42;
     bool use_cache = true;
+    bool use_gpu = false;
     for (int i = 1; i < argc; i++) {
         auto next = [&]() -> const char* {
             if (i + 1 >= argc) { usage(); std::exit(1); }
@@ -67,6 +73,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "-t")) temp = (float)std::atof(next());
         else if (!std::strcmp(argv[i], "-s")) seed = (unsigned)std::atoi(next());
         else if (!std::strcmp(argv[i], "--no-cache")) use_cache = false;
+        else if (!std::strcmp(argv[i], "--gpu")) use_gpu = true;
         else { usage(); return 1; }
     }
     if (model_path.empty() || ids_str.empty()) { usage(); return 1; }
@@ -77,11 +84,27 @@ int main(int argc, char** argv) {
     for (int id; ss >> id;) tokens.push_back(id);
 
     try {
-        gpt::GPT2 model(model_path);
+        // Always load on the CPU first; for --gpu the weights are then copied
+        // to the GPU and the CPU copy is freed.
+        auto cpu_model = std::make_unique<gpt::GPT2>(model_path);
+        const size_t n_params = cpu_model->num_parameters();
+        std::unique_ptr<gpt::LanguageModel> model_ptr;
+        if (use_gpu) {
+#ifdef SPECDEC_CUDA
+            std::fprintf(stderr, "using GPU: %s\n", gpt::GPT2Cuda::device_name().c_str());
+            model_ptr = std::make_unique<gpt::GPT2Cuda>(*cpu_model);
+            cpu_model.reset();
+#else
+            throw std::runtime_error("--gpu needs a CUDA build (no CUDA compiler was found)");
+#endif
+        } else {
+            model_ptr = std::move(cpu_model);
+        }
+        gpt::LanguageModel& model = *model_ptr;
         const gpt::Config& cfg = model.config();
         std::fprintf(stderr, "loaded %s: %d layers, %d heads, C=%d, %.1fM params\n",
                      model_path.c_str(), cfg.n_layer, cfg.n_head, cfg.n_embd,
-                     model.num_parameters() / 1e6);
+                     n_params / 1e6);
 
         std::unique_ptr<gpt::Tokenizer> tok;
         if (!tok_path.empty()) tok = std::make_unique<gpt::Tokenizer>(tok_path);
@@ -143,7 +166,7 @@ int main(int argc, char** argv) {
                      (int)tokens.size() - steps, 1000.0 * prefill_secs);
         std::fprintf(stderr, "generated %d tokens in %.2fs (%.1f ms/token, %.2f tokens/s)%s\n",
                      steps, decode_secs, 1000.0 * decode_secs / steps,
-                     steps / decode_secs, use_cache ? "" : " [no cache]");
+                     steps / decode_secs, use_cache ? (use_gpu ? " [gpu]" : "") : " [no cache]");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
         return 1;

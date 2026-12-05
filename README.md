@@ -1,16 +1,18 @@
 # specdec-engine
 
-A GPT-2 inference engine written from scratch in C++, with no ML libraries.
-It is the first stage of a speculative-decoding engine with custom CUDA kernels.
+A GPT-2 inference engine written from scratch in C++ and CUDA, with no ML
+libraries. It is being built up into a speculative-decoding engine.
 
-**Status: Phase 2 of 6, KV-cached CPU inference verified against HuggingFace.**
+**Status: Phase 3 of 6, custom CUDA kernels running GPT-2 on an NVIDIA GPU.**
+
+[![Open the GPU notebook in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/rayha-m/specdec-engine/blob/master/notebooks/phase3_gpu.ipynb)
 
 | Phase | What | Status |
 |---|---|---|
 | 1 | GPT-2 forward pass in C++ (CPU), tested against a reference | ✅ |
 | 2 | KV cache with rollback, multi-core CPU, benchmarks | ✅ |
-| 3 | CUDA kernels (matmul, softmax, layernorm, fused attention) | next |
-| 4 | Speculative decoding: GPT-2 small drafts, GPT-2 XL verifies | |
+| 3 | CUDA kernels (matmul, layernorm, fused attention, ...) | ✅ |
+| 4 | Speculative decoding: GPT-2 small drafts, GPT-2 XL verifies | next |
 | 5 | FastAPI streaming server, Docker | |
 | 6 | TypeScript/React playground showing accepted/rejected drafts live | |
 
@@ -22,8 +24,11 @@ token ids ─► embeddings (token + position)
           ─► final layernorm ─► logits (a score for each of the 50,257 possible next tokens)
 ```
 
-- `src/ops.cpp`: the math (matmul, layernorm, softmax, GELU, causal attention)
-- `src/gpt2.cpp`: loads weights and chains the ops into the model
+- `include/model.h`: the `LanguageModel` interface both backends implement
+- `src/ops.cpp`: the math on the CPU (matmul, layernorm, softmax, GELU, causal attention)
+- `src/gpt2.cpp`: loads weights and chains the ops into the model (CPU)
+- `src/cuda/kernels.cu`: the same ops as CUDA kernels
+- `src/cuda/gpt2_cuda.cu`: the model on the GPU (weights and KV cache stay in GPU memory)
 - `src/main.cpp`: command-line text generation
 - `scripts/export_gpt2.py`: converts HuggingFace's GPT-2 into our binary format
 - `scripts/reference_numpy.py`: a second implementation, in NumPy, used only for testing
@@ -54,6 +59,21 @@ Model: `gpt2` · 32 generated tokens · median of 3 runs · arm64 Darwin, 8 core
 
 Identical output across all setups: yes
 
+## GPU kernels
+
+| Op | Kernel design |
+|---|---|
+| matmul, 1–8 tokens | **GEMV with split-K**: each block owns 32 output columns, and its 32 warps each sum a different slice of the inputs, so a single token still keeps the GPU busy |
+| matmul, many tokens | **Tiled**: 16×16 tiles of the input and weights are staged in shared memory and reused 16 times, cutting global-memory reads 16× |
+| output layer (50,257 rows) | **One warp per vocabulary row**, coalesced reads plus a warp-shuffle reduction |
+| attention | **Fused**: one block per (token, head) computes scores, softmax and the weighted sum of values without writing the score matrix to global memory |
+| layernorm | **One warp per row**, with mean and variance via warp shuffles |
+
+A naive matmul (one thread per output) is kept as a baseline;
+`./build/bench_kernels` times every version against the CPU.
+
+<!-- paste results/kernels_t4.md and results/benchmark_gpt2_gpu.md here -->
+
 ## Correctness
 
 Every change is checked by tests that compare outputs value by value:
@@ -71,6 +91,12 @@ Both model tests check three code paths against the reference: the whole
 sequence at once, one token at a time through the KV cache, and after a
 rollback that discards deliberately wrong tokens.
 
+On a CUDA build, two more tests run:
+- **`cuda_ops`**: every GPU kernel against its CPU twin on random data, at
+  GPT-2 shapes and at awkward sizes that don't divide evenly into tiles/warps.
+- **`gpt2_gpu_vs_huggingface`**: the full GPU model against HuggingFace,
+  through the same three code paths.
+
 ## Build and run
 
 ```bash
@@ -83,3 +109,8 @@ cmake -S . -B build                      # picks up the HuggingFace test
 ctest --test-dir build --output-on-failure
 python scripts/generate.py "The best thing about Texas A&M is" -n 40
 ```
+
+**GPU:** CMake builds the CUDA backend automatically when it finds `nvcc`.
+The easiest way to get an NVIDIA GPU is the Colab notebook linked at the top
+(free Tesla T4); then add `--gpu` to `generate.py`, `benchmark.py` or
+`test_reference`.

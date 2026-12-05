@@ -2,6 +2,7 @@
 // number, with a reference (NumPy for the tiny model, HuggingFace for GPT-2).
 //
 //   ./build/test_reference models/gpt2.bin models/gpt2_ref.bin
+//   ./build/test_reference --gpu models/gpt2.bin models/gpt2_ref.bin
 //
 // The same reference is checked three ways, because the KV cache gives three
 // different code paths to the same answer:
@@ -20,6 +21,11 @@
 #include <vector>
 
 #include "gpt2.h"
+#ifdef SPECDEC_CUDA
+#include "gpt2_cuda.h"
+#endif
+#include <memory>
+#include <cstring>
 
 static constexpr int32_t kRefMagic = 0x52454631;  // "REF1"
 
@@ -81,8 +87,14 @@ static bool compare(const char* label, const std::vector<float>& got, const Ref&
 }
 
 int main(int argc, char** argv) {
+    bool use_gpu = false;
+    if (argc > 1 && !std::strcmp(argv[1], "--gpu")) {  // drop the flag, shift the rest
+        use_gpu = true;
+        argv++;
+        argc--;
+    }
     if (argc < 3) {
-        std::fprintf(stderr, "usage: test_reference MODEL.bin REF.bin [atol] [rtol]\n");
+        std::fprintf(stderr, "usage: test_reference [--gpu] MODEL.bin REF.bin [atol] [rtol]\n");
         return 2;
     }
     const double atol = argc > 3 ? std::atof(argv[3]) : 1e-3;
@@ -90,7 +102,19 @@ int main(int argc, char** argv) {
     try {
         Ref ref = load_ref(argv[2]);
         const int T = (int)ref.tokens.size(), V = ref.V;
-        gpt::GPT2 model(argv[1]);
+        auto cpu_model = std::make_unique<gpt::GPT2>(argv[1]);
+        std::unique_ptr<gpt::LanguageModel> model_ptr;
+        if (use_gpu) {
+#ifdef SPECDEC_CUDA
+            std::printf("device: %s\n", gpt::GPT2Cuda::device_name().c_str());
+            model_ptr = std::make_unique<gpt::GPT2Cuda>(*cpu_model);
+#else
+            throw std::runtime_error("--gpu needs a CUDA build");
+#endif
+        } else {
+            model_ptr = std::move(cpu_model);
+        }
+        gpt::LanguageModel& model = *model_ptr;
         if (model.config().vocab_size != V)
             throw std::runtime_error("model and reference disagree on vocab size");
         std::printf("positions: %d, vocab: %d\n", T, V);

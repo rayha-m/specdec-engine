@@ -63,3 +63,40 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/models/gpt2_ref.bin)
            COMMAND test_reference ${CMAKE_SOURCE_DIR}/models/gpt2.bin
                    ${CMAKE_SOURCE_DIR}/models/gpt2_ref.bin)
 endif()
+
+# ---- GPU (CUDA) build: only when an NVIDIA CUDA compiler is installed ----
+# On a Mac or in CI this whole block is skipped and you get a CPU-only build.
+include(CheckLanguage)
+check_language(CUDA)
+if(CMAKE_CUDA_COMPILER)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES 75)  # Turing = Colab's Tesla T4
+  endif()
+  enable_language(CUDA)
+  set(CMAKE_CUDA_STANDARD 17)
+  message(STATUS "CUDA found: building the GPU backend (arch ${CMAKE_CUDA_ARCHITECTURES})")
+
+  add_library(engine_cuda src/cuda/kernels.cu src/cuda/gpt2_cuda.cu)
+  target_include_directories(engine_cuda PUBLIC include src/cuda)
+  target_link_libraries(engine_cuda PUBLIC engine)
+  target_compile_definitions(engine_cuda PUBLIC SPECDEC_CUDA)
+  target_compile_options(engine_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3>)
+
+  target_link_libraries(gpt2 PRIVATE engine_cuda)
+  target_link_libraries(test_reference PRIVATE engine_cuda)
+
+  add_executable(test_cuda_ops tests/test_cuda_ops.cu)
+  target_link_libraries(test_cuda_ops PRIVATE engine_cuda)
+  add_test(NAME cuda_ops COMMAND test_cuda_ops)
+
+  add_executable(bench_kernels tools/bench_kernels.cu)
+  target_link_libraries(bench_kernels PRIVATE engine_cuda)
+
+  if(EXISTS ${CMAKE_SOURCE_DIR}/models/gpt2_ref.bin)
+    add_test(NAME gpt2_gpu_vs_huggingface
+             COMMAND test_reference --gpu ${CMAKE_SOURCE_DIR}/models/gpt2.bin
+                     ${CMAKE_SOURCE_DIR}/models/gpt2_ref.bin)
+  endif()
+else()
+  message(STATUS "CUDA not found: CPU-only build")
+endif()

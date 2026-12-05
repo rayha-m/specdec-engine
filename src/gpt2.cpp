@@ -64,7 +64,7 @@ GPT2::GPT2(const std::string& path, int max_context) {
     wte_ = take((size_t)cfg_.vocab_size * C);
     wpe_ = take((size_t)cfg_.max_seq_len * C);
     layers_.resize(cfg_.n_layer);
-    for (Layer& L : layers_) {
+    for (LayerWeights& L : layers_) {
         L.ln1_w = take(C);        L.ln1_b = take(C);
         L.attn_w = take(C * 3 * C); L.attn_b = take(3 * C);
         L.proj_w = take(C * C);   L.proj_b = take(C);
@@ -112,7 +112,7 @@ void GPT2::forward_step(const std::vector<int>& new_tokens,
 
     // 2. Run every transformer block.
     for (int l = 0; l < cfg_.n_layer; l++) {
-        const Layer& L = layers_[l];
+        const LayerWeights& L = layers_[l];
         float* kc = k_cache(l);
         float* vc = v_cache(l);
 
