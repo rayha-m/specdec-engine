@@ -44,7 +44,7 @@ computes only itself and reads the rest from the cache.
 Speculative decoding (Phase 4) needs this: when the big model rejects the
 draft model's guesses, those tokens are rolled back.
 
-## Speed
+## Speed (CPU, MacBook Air)
 
 `python scripts/benchmark.py` runs the same greedy generation under each
 setup and checks that all of them produce identical tokens.
@@ -72,7 +72,45 @@ Identical output across all setups: yes
 A naive matmul (one thread per output) is kept as a baseline;
 `./build/bench_kernels` times every version against the CPU.
 
-<!-- paste results/kernels_t4.md and results/benchmark_gpt2_gpu.md here -->
+### End to end (Google Colab: Tesla T4 GPU, 2-core CPU)
+
+| Setup | tokens/s | speedup | tokens matching row 1 |
+|---|---:|---:|---:|
+| no KV cache | 0.71 | 1.0× | 32/32 |
+| KV cache | 11.07 | 15.6× | 32/32 |
+| KV cache + 2 threads | 13.20 | 18.6× | 32/32 |
+| **GPU (CUDA kernels)** | **348.35** | **490.6×** | 32/32 |
+
+The GPU model matches HuggingFace to within 1.4×10⁻⁴ and produces exactly
+the same tokens as the CPU.
+
+### Per kernel (Tesla T4, GPT-2 small shapes)
+
+| Operation | CPU | GPU naive | GPU split-K GEMV | GPU tiled |
+|---|---:|---:|---:|---:|
+| QKV projection, 1 token | 695 µs | 37.5 µs | **31.1 µs** | 72.6 µs |
+| MLP down, 1 token | 776 µs | 111 µs | **38.5 µs** | 151 µs |
+| MLP up, 128-token prompt | 120,103 µs | 1,449 µs | 4,655 µs | **766 µs** |
+
+| Operation | CPU | GPU |
+|---|---:|---:|
+| Output layer, 1 token (768→50,257) | 11,158 µs | 579 µs |
+| Fused attention, 1 token, 512 cached | 337 µs | 37.9 µs |
+| Layernorm, 1 token | 3.1 µs | 6.6 µs |
+
+What the numbers show:
+- **No single matmul wins everywhere.** Split-K GEMV is fastest for one
+  token (2.9× faster than naive on the 3,072-input MLP layer); tiling is
+  fastest for a long prompt (157× the CPU) but wastes 15/16 of each tile on
+  a single token. The engine picks GEMV for ≤ 8 tokens and tiled above.
+- **The output layer is memory-bound.** It reads 154 MB of weights in
+  579 µs = 267 GB/s, about 83% of the T4's 320 GB/s peak. Going faster
+  needs fewer bytes (e.g. 16-bit weights), not better arithmetic.
+- **Tiny ops lose on the GPU.** One-token layernorm is cheaper than the
+  cost of launching a kernel.
+
+Full tables: [`results/kernels_t4.md`](results/kernels_t4.md),
+[`results/benchmark_gpt2_gpu.md`](results/benchmark_gpt2_gpu.md).
 
 ## Correctness
 
