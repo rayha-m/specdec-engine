@@ -22,6 +22,7 @@
 #include "gpt2_cuda.h"
 #endif
 #include "ops.h"
+#include "speculative.h"
 #include "tokenizer.h"
 
 static void usage() {
@@ -33,7 +34,25 @@ static void usage() {
         "  -s SEED           random seed for sampling (default 42)\n"
         "  --no-cache        recompute the whole sequence every step (Phase 1\n"
         "                    behaviour, kept for before/after benchmarks)\n"
-        "  --gpu             run on the NVIDIA GPU (needs a CUDA build)\n");
+        "  --gpu             run on the NVIDIA GPU (needs a CUDA build)\n"
+        "  --draft DRAFT.bin speculative decoding: DRAFT guesses, MODEL checks\n"
+        "  --k N             guesses per round for --draft (default 4, max 7\n"
+        "                    for output identical to MODEL alone)\n");
+}
+
+// Loads a model on the CPU, then (for --gpu) copies it to the GPU and frees
+// the CPU copy, so a 6 GB model doesn't sit in RAM twice.
+static std::unique_ptr<gpt::LanguageModel> load_model(const std::string& path, bool use_gpu) {
+    auto cpu_model = std::make_unique<gpt::GPT2>(path);
+    const gpt::Config& c = cpu_model->config();
+    std::fprintf(stderr, "loaded %s: %d layers, %d heads, C=%d, %.1fM params\n", path.c_str(),
+                 c.n_layer, c.n_head, c.n_embd, cpu_model->num_parameters() / 1e6);
+    if (!use_gpu) return cpu_model;
+#ifdef SPECDEC_CUDA
+    return std::make_unique<gpt::GPT2Cuda>(*cpu_model);
+#else
+    throw std::runtime_error("--gpu needs a CUDA build (no CUDA compiler was found)");
+#endif
 }
 
 // Pick the next token from the last row of logits.
@@ -61,6 +80,8 @@ int main(int argc, char** argv) {
     unsigned seed = 42;
     bool use_cache = true;
     bool use_gpu = false;
+    std::string draft_path;
+    int spec_k = 4;
     for (int i = 1; i < argc; i++) {
         auto next = [&]() -> const char* {
             if (i + 1 >= argc) { usage(); std::exit(1); }
@@ -74,6 +95,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "-s")) seed = (unsigned)std::atoi(next());
         else if (!std::strcmp(argv[i], "--no-cache")) use_cache = false;
         else if (!std::strcmp(argv[i], "--gpu")) use_gpu = true;
+        else if (!std::strcmp(argv[i], "--draft")) draft_path = next();
+        else if (!std::strcmp(argv[i], "--k")) spec_k = std::atoi(next());
         else { usage(); return 1; }
     }
     if (model_path.empty() || ids_str.empty()) { usage(); return 1; }
@@ -84,27 +107,12 @@ int main(int argc, char** argv) {
     for (int id; ss >> id;) tokens.push_back(id);
 
     try {
-        // Always load on the CPU first; for --gpu the weights are then copied
-        // to the GPU and the CPU copy is freed.
-        auto cpu_model = std::make_unique<gpt::GPT2>(model_path);
-        const size_t n_params = cpu_model->num_parameters();
-        std::unique_ptr<gpt::LanguageModel> model_ptr;
-        if (use_gpu) {
 #ifdef SPECDEC_CUDA
-            std::fprintf(stderr, "using GPU: %s\n", gpt::GPT2Cuda::device_name().c_str());
-            model_ptr = std::make_unique<gpt::GPT2Cuda>(*cpu_model);
-            cpu_model.reset();
-#else
-            throw std::runtime_error("--gpu needs a CUDA build (no CUDA compiler was found)");
+        if (use_gpu) std::fprintf(stderr, "using GPU: %s\n", gpt::GPT2Cuda::device_name().c_str());
 #endif
-        } else {
-            model_ptr = std::move(cpu_model);
-        }
+        std::unique_ptr<gpt::LanguageModel> model_ptr = load_model(model_path, use_gpu);
         gpt::LanguageModel& model = *model_ptr;
         const gpt::Config& cfg = model.config();
-        std::fprintf(stderr, "loaded %s: %d layers, %d heads, C=%d, %.1fM params\n",
-                     model_path.c_str(), cfg.n_layer, cfg.n_head, cfg.n_embd,
-                     n_params / 1e6);
 
         std::unique_ptr<gpt::Tokenizer> tok;
         if (!tok_path.empty()) tok = std::make_unique<gpt::Tokenizer>(tok_path);
@@ -115,6 +123,24 @@ int main(int argc, char** argv) {
         };
 
         for (int id : tokens) emit(id);  // echo the prompt
+
+        if (!draft_path.empty()) {  // ---- speculative decoding
+            std::unique_ptr<gpt::LanguageModel> draft = load_model(draft_path, use_gpu);
+            gpt::SpeculativeDecoder spec(*draft, model, spec_k, temp, seed);
+            auto t0 = std::chrono::steady_clock::now();
+            auto out = spec.generate(tokens, steps, emit);
+            double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            const gpt::SpecStats& st = spec.stats();
+            std::printf("\n");
+            std::fprintf(stderr, "speculative (k=%d): %d tokens in %.2fs (%.2f tokens/s)\n",
+                         spec_k, (int)out.size(), secs, out.size() / secs);
+            std::fprintf(stderr, "  acceptance rate %.0f%% · %.2f tokens per target pass · "
+                         "time: draft %.0f%%, target %.0f%%\n",
+                         100 * st.acceptance_rate(), st.tokens_per_target_pass(),
+                         100 * st.draft_secs / secs, 100 * st.target_secs / secs);
+            return 0;
+        }
+
         std::mt19937 rng(seed);
         std::vector<float> logits;
         const int V = cfg.vocab_size;

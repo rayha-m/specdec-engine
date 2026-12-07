@@ -119,26 +119,43 @@ __global__ void matmul_naive_kernel(float* out, const float* inp, const float* W
     out[(size_t)t * OC + j] = s;
 }
 
-// Version 2, GEMV (matrix-vector): built for decoding, where T is 1.
+// Version 2, GEMV (matrix-vector): built for decoding and for verifying a
+// handful of draft tokens (speculative decoding).
 // A block owns 32 output columns and has 32 warps. Each warp walks a
 // different 1/32 of the input rows (split-K), so 1024 threads share the work
 // one naive thread did alone. Partial sums meet in shared memory.
+// A block also handles up to kRows tokens at once: it loads each weight ONCE
+// and applies it to every token, so checking 5 draft tokens reads the
+// weights once instead of 5 times. Each token keeps its own running sum, in
+// the same order as when it runs alone, so a token's result is bit-for-bit
+// identical whether it is processed alone or in a batch.
+constexpr int kRows = 8;
 __global__ void matmul_gemv_kernel(float* out, const float* inp, const float* W,
-                                   const float* bias, int IC, int OC) {
-    __shared__ float partial[kWarp][kWarp + 1];  // +1 avoids bank conflicts
+                                   const float* bias, int T, int IC, int OC) {
+    __shared__ float partial[kWarp][kRows][kWarp + 1];  // +1 avoids bank conflicts
     const int lane = threadIdx.x, warp = threadIdx.y;
     const int j = blockIdx.x * kWarp + lane;
-    const int t = blockIdx.y;
-    const float* x = inp + (size_t)t * IC;
-    float s = 0.0f;
-    if (j < OC)
-        for (int i = warp; i < IC; i += kWarp) s += x[i] * W[(size_t)i * OC + j];
-    partial[warp][lane] = s;
+    const int t0 = blockIdx.y * kRows;
+    const int rows = min(kRows, T - t0);
+    float s[kRows];
+#pragma unroll
+    for (int r = 0; r < kRows; r++) s[r] = 0.0f;
+    if (j < OC) {
+        for (int i = warp; i < IC; i += kWarp) {
+            const float w = W[(size_t)i * OC + j];  // loaded once...
+#pragma unroll
+            for (int r = 0; r < kRows; r++)         // ...used for every token
+                if (r < rows) s[r] += inp[(size_t)(t0 + r) * IC + i] * w;
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < kRows; r++) partial[warp][r][lane] = s[r];
     __syncthreads();
-    if (warp == 0 && j < OC) {
+    if (warp < rows && j < OC) {  // warp r finishes token r
+        const int r = warp;
         float total = bias ? bias[j] : 0.0f;
-        for (int k = 0; k < kWarp; k++) total += partial[k][lane];
-        out[(size_t)t * OC + j] = total;
+        for (int k = 0; k < kWarp; k++) total += partial[k][r][lane];
+        out[(size_t)(t0 + r) * OC + j] = total;
     }
 }
 
@@ -168,19 +185,29 @@ __global__ void matmul_tiled_kernel(float* out, const float* inp, const float* W
 }
 
 // Output layer: one WARP per vocabulary entry. The warp reads that entry's
-// row of E (contiguous, so coalesced) and reduces with warp_sum.
+// row of E (contiguous, so coalesced) and reduces with warp_sum. Like the
+// GEMV kernel, it applies each loaded value to up to kRows tokens at once.
 __global__ void lm_head_kernel(float* out, const float* inp, const float* E,
-                               int C, int V) {
+                               int T, int C, int V) {
     const int v = (blockIdx.x * blockDim.x + threadIdx.x) / kWarp;
     const int lane = threadIdx.x % kWarp;
-    const int t = blockIdx.y;
+    const int t0 = blockIdx.y * kRows;
+    const int rows = min(kRows, T - t0);
     if (v >= V) return;  // warp-uniform
-    const float* x = inp + (size_t)t * C;
     const float* e = E + (size_t)v * C;
-    float s = 0.0f;
-    for (int i = lane; i < C; i += kWarp) s += x[i] * e[i];
-    s = warp_sum(s);
-    if (lane == 0) out[(size_t)t * V + v] = s;
+    float s[kRows];
+#pragma unroll
+    for (int r = 0; r < kRows; r++) s[r] = 0.0f;
+    for (int i = lane; i < C; i += kWarp) {
+        const float ev = e[i];
+#pragma unroll
+        for (int r = 0; r < kRows; r++)
+            if (r < rows) s[r] += inp[(size_t)(t0 + r) * C + i] * ev;
+    }
+    for (int r = 0; r < rows; r++) {
+        const float total = warp_sum(s[r]);
+        if (lane == 0) out[(size_t)(t0 + r) * V + v] = total;
+    }
 }
 
 __global__ void gelu_kernel(float* x, size_t n) {
@@ -293,9 +320,9 @@ void matmul_naive(float* out, const float* inp, const float* W, const float* bia
 
 void matmul_gemv(float* out, const float* inp, const float* W, const float* bias,
                  int T, int IC, int OC) {
-    dim3 grid(ceil_div(OC, kWarp), T);
+    dim3 grid(ceil_div(OC, kWarp), ceil_div(T, kRows));
     dim3 block(kWarp, kWarp);
-    matmul_gemv_kernel<<<grid, block>>>(out, inp, W, bias, IC, OC);
+    matmul_gemv_kernel<<<grid, block>>>(out, inp, W, bias, T, IC, OC);
     check_launch("matmul_gemv");
 }
 
@@ -311,14 +338,14 @@ void matmul(float* out, const float* inp, const float* W, const float* bias,
             int T, int IC, int OC) {
     // A few tokens (decoding, or verifying a few draft tokens in Phase 4):
     // GEMV. Many tokens (the prompt): tiled. bench_kernels measures both.
-    if (T <= 8) matmul_gemv(out, inp, W, bias, T, IC, OC);
+    if (T <= kRows) matmul_gemv(out, inp, W, bias, T, IC, OC);
     else matmul_tiled(out, inp, W, bias, T, IC, OC);
 }
 
 void matmul_transposed(float* out, const float* inp, const float* E, int T, int C, int V) {
     const int warps_per_block = 256 / kWarp;
-    dim3 grid(ceil_div(V, warps_per_block), T);
-    lm_head_kernel<<<grid, 256>>>(out, inp, E, C, V);
+    dim3 grid(ceil_div(V, warps_per_block), ceil_div(T, kRows));
+    lm_head_kernel<<<grid, 256>>>(out, inp, E, T, C, V);
     check_launch("lm_head");
 }
 

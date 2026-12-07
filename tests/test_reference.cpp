@@ -10,6 +10,8 @@
 //   2. token by token   : one forward_step per token, reading the KV cache
 //   3. after rollback   : run everything, roll back to the middle, re-run the
 //                         second half (what speculative decoding will do)
+// plus a 4th check that an 8-token batch gives bit-identical logits to 8
+// single steps (what makes speculative decoding's output exact).
 // Each passes when every logit is within atol + rtol * |reference| and the
 // top predicted token matches at every position.
 #include <cmath>
@@ -149,6 +151,28 @@ int main(int argc, char** argv) {
         model.forward_step(rest, second);
         first.insert(first.end(), second.begin(), second.end());
         all_pass &= compare("after rollback", first, ref, atol, rtol);
+
+        // 4. Speculative decoding checks up to 8 draft tokens in one batch.
+        //    Its output only equals the target model's own output if a
+        //    token's logits don't depend on the batch it was in, so this
+        //    check demands EXACT equality, not just closeness.
+        {
+            const int b = T < 8 ? T : 8;
+            std::vector<int> first(ref.tokens.begin(), ref.tokens.begin() + b);
+            std::vector<float> batch, steps, one;
+            model.forward(first, batch);
+            model.reset();
+            for (int t = 0; t < b; t++) {
+                model.forward_step({first[t]}, one);
+                steps.insert(steps.end(), one.begin(), one.end());
+            }
+            size_t differing = 0;
+            for (size_t i = 0; i < batch.size(); i++) differing += batch[i] != steps[i];
+            bool exact = differing == 0 && batch.size() == steps.size();
+            std::printf("%-15s %d-token batch vs %d single steps: %zu of %zu logits differ  %s\n",
+                        "batch exact", b, b, differing, batch.size(), exact ? "PASS" : "FAIL");
+            all_pass &= exact;
+        }
 
         std::printf(all_pass ? "PASS\n" : "FAIL\n");
         return all_pass ? 0 : 1;

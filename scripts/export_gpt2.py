@@ -36,7 +36,10 @@ def main():
 
     os.makedirs(args.out, exist_ok=True)
     print(f"downloading {args.model} from HuggingFace...")
-    model = GPT2LMHeadModel.from_pretrained(args.model).eval()
+    # low_cpu_mem_usage avoids holding two copies of the weights while loading
+    # (matters for gpt2-xl: 6 GB, on a Colab machine with ~12 GB of RAM).
+    model = GPT2LMHeadModel.from_pretrained(args.model, low_cpu_mem_usage=True).eval()
+    # .numpy() on a float32 CPU tensor shares its memory, so this makes no copy.
     sd = {k: v.detach().float().numpy() for k, v in model.state_dict().items()}
     hc = model.config
     cfg = dict(max_seq_len=hc.n_positions, vocab_size=hc.vocab_size,

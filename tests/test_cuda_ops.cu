@@ -105,6 +105,36 @@ static void test_embed() {
     expect_close("embed", dout.download(), cpu, 0, 0);
 }
 
+// Speculative decoding checks several draft tokens in one batch. For it to
+// reproduce the target model EXACTLY, a token's result must not depend on
+// which batch it was in. These tests demand bit-for-bit equality (diff 0).
+static void test_batch_exactness() {
+    const int T = 5, IC = 768, OC = 2304, V = 3001;
+    auto x = randn((size_t)T * IC), W = randn((size_t)IC * OC, 0.02f), b = randn(OC, 0.02f);
+    DeviceBuffer<float> dx(x), dW(W), db(b), dout((size_t)T * OC), drow(OC);
+    gpt::cuda::matmul_gemv(dout.get(), dx.get(), dW.get(), db.get(), T, IC, OC);
+    std::vector<float> batched = dout.download(), single((size_t)T * OC);
+    for (int t = 0; t < T; t++) {
+        DeviceBuffer<float> xt(std::vector<float>(x.begin() + (size_t)t * IC, x.begin() + (size_t)(t + 1) * IC));
+        gpt::cuda::matmul_gemv(drow.get(), xt.get(), dW.get(), db.get(), 1, IC, OC);
+        auto r = drow.download();
+        std::copy(r.begin(), r.end(), single.begin() + (size_t)t * OC);
+    }
+    expect_close("gemv: 5-token batch == 5 single tokens (bitwise)", batched, single, 0, 0);
+
+    auto E = randn((size_t)V * IC, 0.05f);
+    DeviceBuffer<float> dE(E), dl((size_t)T * V), dl1(V);
+    gpt::cuda::matmul_transposed(dl.get(), dx.get(), dE.get(), T, IC, V);
+    std::vector<float> lb = dl.download(), ls((size_t)T * V);
+    for (int t = 0; t < T; t++) {
+        DeviceBuffer<float> xt(std::vector<float>(x.begin() + (size_t)t * IC, x.begin() + (size_t)(t + 1) * IC));
+        gpt::cuda::matmul_transposed(dl1.get(), xt.get(), dE.get(), 1, IC, V);
+        auto r = dl1.download();
+        std::copy(r.begin(), r.end(), ls.begin() + (size_t)t * V);
+    }
+    expect_close("lm_head: 5-token batch == 5 single tokens (bitwise)", lb, ls, 0, 0);
+}
+
 // start = tokens already cached, n = new tokens this step.
 static void test_attention(int start, int n, int C, int NH) {
     const int total = start + n;
@@ -156,6 +186,10 @@ int main() {
     std::printf("== elementwise\n");
     test_elementwise();
     test_embed();
+
+    std::printf("== batch exactness (needed for exact speculative decoding)\n");
+    test_batch_exactness();
+    test_matmul(19, 300, 100);  // gemv across 3 row-chunks (8 + 8 + 3)
 
     std::printf("== attention\n");
     test_attention(0, 1, 768, 12);     // very first token

@@ -8,7 +8,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # The engine itself, as a library the CLI and tests both link against.
-add_library(engine src/ops.cpp src/gpt2.cpp src/tokenizer.cpp)
+add_library(engine src/ops.cpp src/gpt2.cpp src/tokenizer.cpp src/speculative.cpp)
 target_include_directories(engine PUBLIC include)
 target_compile_options(engine PRIVATE -Wall -Wextra)
 
@@ -35,6 +35,8 @@ endif()
 
 add_executable(gpt2 src/main.cpp)
 target_link_libraries(gpt2 PRIVATE engine)
+add_executable(bench_speculative tools/bench_speculative.cpp)
+target_link_libraries(bench_speculative PRIVATE engine)
 
 # ---- tests: run with `ctest --test-dir build --output-on-failure` ----
 enable_testing()
@@ -42,6 +44,8 @@ add_executable(test_ops tests/test_ops.cpp)
 target_link_libraries(test_ops PRIVATE engine)
 add_executable(test_reference tests/test_reference.cpp)
 target_link_libraries(test_reference PRIVATE engine)
+add_executable(test_speculative tests/test_speculative.cpp)
+target_link_libraries(test_speculative PRIVATE engine)
 
 add_test(NAME ops COMMAND test_ops)
 
@@ -55,6 +59,12 @@ if(Python3_FOUND)
            COMMAND test_reference ${CMAKE_BINARY_DIR}/tiny/tiny.bin
                    ${CMAKE_BINARY_DIR}/tiny/tiny_ref.bin 1e-4 1e-4)
   set_tests_properties(tiny_model_vs_numpy PROPERTIES FIXTURES_REQUIRED tiny)
+  add_test(NAME speculative_decoding
+           COMMAND test_speculative ${CMAKE_BINARY_DIR}/tiny/tiny.bin
+                   ${CMAKE_BINARY_DIR}/tiny/tiny_draft.bin)
+  # Tiny models are too small for threads to help; 1 thread is much faster.
+  set_tests_properties(speculative_decoding PROPERTIES FIXTURES_REQUIRED tiny
+                       ENVIRONMENT OMP_NUM_THREADS=1)
 endif()
 
 # Runs only once you've exported the real weights into models/.
@@ -84,6 +94,7 @@ if(CMAKE_CUDA_COMPILER)
 
   target_link_libraries(gpt2 PRIVATE engine_cuda)
   target_link_libraries(test_reference PRIVATE engine_cuda)
+  target_link_libraries(bench_speculative PRIVATE engine_cuda)
 
   add_executable(test_cuda_ops tests/test_cuda_ops.cu)
   target_link_libraries(test_cuda_ops PRIVATE engine_cuda)
@@ -92,6 +103,12 @@ if(CMAKE_CUDA_COMPILER)
   add_executable(bench_kernels tools/bench_kernels.cu)
   target_link_libraries(bench_kernels PRIVATE engine_cuda)
 
+  # GPT-2 XL is only tested on the GPU: on Colab's 2-core CPU it'd be slow.
+  if(EXISTS ${CMAKE_SOURCE_DIR}/models/gpt2-xl_ref.bin)
+    add_test(NAME gpt2_xl_gpu_vs_huggingface
+             COMMAND test_reference --gpu ${CMAKE_SOURCE_DIR}/models/gpt2-xl.bin
+                     ${CMAKE_SOURCE_DIR}/models/gpt2-xl_ref.bin)
+  endif()
   if(EXISTS ${CMAKE_SOURCE_DIR}/models/gpt2_ref.bin)
     add_test(NAME gpt2_gpu_vs_huggingface
              COMMAND test_reference --gpu ${CMAKE_SOURCE_DIR}/models/gpt2.bin

@@ -1,19 +1,23 @@
 # specdec-engine
 
 A GPT-2 inference engine written from scratch in C++ and CUDA, with no ML
-libraries. It is being built up into a speculative-decoding engine.
+libraries, featuring **speculative decoding**: GPT-2 small drafts tokens and
+GPT-2 XL verifies them in batches, with output identical to XL alone.
 
-**Status: Phase 3 of 6, custom CUDA kernels running GPT-2 on an NVIDIA GPU.**
+**Status: Phase 4 of 6, speculative decoding on the GPU.**
 
-[![Open the GPU notebook in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/rayha-m/specdec-engine/blob/master/notebooks/phase3_gpu.ipynb)
+Run it on a free GPU:
+[![Phase 4 notebook](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/rayha-m/specdec-engine/blob/master/notebooks/phase4_speculative.ipynb)
+(speculative decoding) ·
+[Phase 3 notebook](https://colab.research.google.com/github/rayha-m/specdec-engine/blob/master/notebooks/phase3_gpu.ipynb) (kernels)
 
 | Phase | What | Status |
 |---|---|---|
 | 1 | GPT-2 forward pass in C++ (CPU), tested against a reference | ✅ |
 | 2 | KV cache with rollback, multi-core CPU, benchmarks | ✅ |
 | 3 | CUDA kernels (matmul, layernorm, fused attention, ...) | ✅ |
-| 4 | Speculative decoding: GPT-2 small drafts, GPT-2 XL verifies | next |
-| 5 | FastAPI streaming server, Docker | |
+| 4 | Speculative decoding: GPT-2 small drafts, GPT-2 XL verifies | ✅ |
+| 5 | FastAPI streaming server, Docker | next |
 | 6 | TypeScript/React playground showing accepted/rejected drafts live | |
 
 ## How it works
@@ -29,6 +33,7 @@ token ids ─► embeddings (token + position)
 - `src/gpt2.cpp`: loads weights and chains the ops into the model (CPU)
 - `src/cuda/kernels.cu`: the same ops as CUDA kernels
 - `src/cuda/gpt2_cuda.cu`: the model on the GPU (weights and KV cache stay in GPU memory)
+- `src/speculative.cpp`: speculative decoding on top of any two `LanguageModel`s
 - `src/main.cpp`: command-line text generation
 - `scripts/export_gpt2.py`: converts HuggingFace's GPT-2 into our binary format
 - `scripts/reference_numpy.py`: a second implementation, in NumPy, used only for testing
@@ -43,6 +48,39 @@ computes only itself and reads the rest from the cache.
 `GPT2::rollback(len)` throws away cached tokens after position `len`.
 Speculative decoding (Phase 4) needs this: when the big model rejects the
 draft model's guesses, those tokens are rolled back.
+
+## Speculative decoding
+
+Generating one token with GPT-2 XL means reading all 6 GB of its weights from
+GPU memory, and that memory traffic, not the arithmetic, sets the speed.
+Checking 5 tokens in one pass reads the weights once too, so it costs about
+the same as generating 1. Speculative decoding exploits this:
+
+```
+1. draft  (GPT-2 small, 12x cheaper)  guesses k tokens, one at a time
+2. target (GPT-2 XL)                  scores all k guesses in ONE batched pass
+3. keep guesses up to the first one XL disagrees with, plus XL's own token
+   at that spot (or a free bonus token if all k were right)
+4. roll both KV caches back to the kept tokens; repeat
+```
+
+Every round yields between 1 and k+1 tokens for a single XL pass.
+
+**Guarantees, each enforced by a test** (`tests/test_speculative.cpp`):
+
+| Guarantee | How it's tested |
+|---|---|
+| Greedy output is *identical* to XL decoding alone | for every k = 1..7, on 3 prompts × 40 tokens |
+| A token's logits don't depend on the batch it was verified in | 8-token batch vs. 8 single steps: 0 logits may differ, CPU and GPU (`test_reference`) |
+| With sampling, every token follows XL's own distribution | rejection sampling (accept with prob. min(1, p/q), else sample max(0, p−q)); 40,000 samples, distance from the exact distribution < 0.04 on tokens 1 and 2 |
+| The tests can actually catch bugs | three planted bugs (no rollback, always accept, resample from p instead of p−q) each make the suite fail |
+
+Two kernel changes make this work: the GEMV and output-layer kernels read
+each weight **once per batch** of up to 8 tokens (instead of once per token),
+and each token keeps its own accumulator in a fixed order, so batching
+changes no bits.
+
+<!-- paste results/speculative_gpt2-xl.md here -->
 
 ## Speed (CPU, MacBook Air)
 
@@ -129,11 +167,15 @@ Both model tests check three code paths against the reference: the whole
 sequence at once, one token at a time through the KV cache, and after a
 rollback that discards deliberately wrong tokens.
 
-On a CUDA build, two more tests run:
+`speculative_decoding` checks the guarantees listed under
+[Speculative decoding](#speculative-decoding).
+
+On a CUDA build, more tests run:
 - **`cuda_ops`**: every GPU kernel against its CPU twin on random data, at
   GPT-2 shapes and at awkward sizes that don't divide evenly into tiles/warps.
-- **`gpt2_gpu_vs_huggingface`**: the full GPU model against HuggingFace,
-  through the same three code paths.
+- **`gpt2_gpu_vs_huggingface`** / **`gpt2_xl_gpu_vs_huggingface`**: the
+  full GPU model (GPT-2 small and XL) against HuggingFace, through the same
+  code paths plus the bit-exact batch check.
 
 ## Build and run
 
@@ -152,3 +194,10 @@ python scripts/generate.py "The best thing about Texas A&M is" -n 40
 The easiest way to get an NVIDIA GPU is the Colab notebook linked at the top
 (free Tesla T4); then add `--gpu` to `generate.py`, `benchmark.py` or
 `test_reference`.
+
+**Speculative decoding:**
+```bash
+python scripts/export_gpt2.py --model gpt2-xl
+python scripts/generate.py "Your prompt" --model gpt2-xl --draft gpt2 --k 4 --gpu
+python scripts/bench_speculative.py --gpu
+```
