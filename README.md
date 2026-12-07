@@ -80,7 +80,32 @@ each weight **once per batch** of up to 8 tokens (instead of once per token),
 and each token keeps its own accumulator in a fixed order, so batching
 changes no bits.
 
-<!-- paste results/speculative_gpt2-xl.md here -->
+### Results (Tesla T4, GPT-2 small drafting for GPT-2 XL, greedy, 4 prompts × 64 tokens)
+
+| Setup | tokens/s | speedup vs XL | acceptance rate | tokens per XL pass | identical to XL |
+|---|---:|---:|---:|---:|---:|
+| GPT-2 XL alone | 24.6 | 1.00× | – | 1.00 | 256/256 |
+| speculative, k=1 | 38.3 | 1.56× | 80% | 1.79 | 256/256 |
+| speculative, k=2 | 45.4 | 1.84× | 73% | 2.39 | 256/256 |
+| speculative, k=3 | 45.6 | 1.85× | 62% | 2.81 | 256/256 |
+| speculative, k=4 | 46.1 | 1.87× | 57% | 3.16 | 256/256 |
+| **speculative, k=5** | **47.2** | **1.92×** | 54% | 3.51 | 256/256 |
+| speculative, k=6 | 46.0 | 1.87× | 49% | 3.71 | 256/256 |
+| speculative, k=7 | 45.4 | 1.84× | 45% | 4.00 | 256/256 |
+
+- **1.92× faster with identical output**: every row reproduces XL's own
+  256 tokens exactly.
+- **Acceptance falls as k grows** (80% → 45%): a guess only counts if every
+  guess before it was right. Tokens per XL pass still rise (1.79 → 4.00).
+- **The speedup plateaus from k = 2 to 7**: each extra guess costs one more
+  draft step (the draft is 11.6× faster than XL, not free), roughly
+  cancelling the extra tokens it earns.
+- On the real GPU, GPT-2 XL matches HuggingFace to within 2.3×10⁻⁵, and an
+  8-token batch gives the same logits as 8 single steps (0 of 402,056 differ).
+- With sampling (temperature 0.8), acceptance drops to ~38%: two random
+  draws disagree more often than two greedy picks.
+
+Full table: [`results/speculative_gpt2-xl.md`](results/speculative_gpt2-xl.md)
 
 ## Speed (CPU, MacBook Air)
 
