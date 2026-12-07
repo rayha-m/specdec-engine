@@ -4,11 +4,15 @@ A GPT-2 inference engine written from scratch in C++ and CUDA, with no ML
 libraries, featuring **speculative decoding**: GPT-2 small drafts tokens and
 GPT-2 XL verifies them in batches, with output identical to XL alone.
 
-**Status: Phase 5 of 6, served through a streaming FastAPI web API, packaged with Docker.**
+**Status: all 6 phases complete:** engine, KV cache, CUDA kernels, speculative decoding,
+streaming API and a web playground.
 
-Run it on a free GPU:
-[![Phase 5 notebook](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/rayha-m/specdec-engine/blob/master/notebooks/phase5_api.ipynb)
-(API server) ·
+<!-- playground link -->
+
+Run it live on a free GPU:
+[![Phase 6 notebook](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/rayha-m/specdec-engine/blob/master/notebooks/phase6_playground.ipynb)
+(playground + API) ·
+[Phase 5 notebook](https://colab.research.google.com/github/rayha-m/specdec-engine/blob/master/notebooks/phase5_api.ipynb) (API server) ·
 [Phase 4 notebook](https://colab.research.google.com/github/rayha-m/specdec-engine/blob/master/notebooks/phase4_speculative.ipynb) (speculative decoding) ·
 [Phase 3 notebook](https://colab.research.google.com/github/rayha-m/specdec-engine/blob/master/notebooks/phase3_gpu.ipynb) (kernels)
 
@@ -19,7 +23,7 @@ Run it on a free GPU:
 | 3 | CUDA kernels (matmul, layernorm, fused attention, ...) | ✅ |
 | 4 | Speculative decoding: GPT-2 small drafts, GPT-2 XL verifies | ✅ |
 | 5 | FastAPI streaming server, Docker | ✅ |
-| 6 | TypeScript/React playground showing accepted/rejected drafts live | next |
+| 6 | TypeScript/React playground showing accepted/rejected drafts live | ✅ |
 
 ## How it works
 
@@ -37,6 +41,7 @@ token ids ─► embeddings (token + position)
 - `src/speculative.cpp`: speculative decoding on top of any two `LanguageModel`s
 - `src/c_api.cpp`: a C interface, built as the shared library `libspecdec`
 - `python/specdec/`: Python bindings (ctypes), the generation service, the FastAPI server
+- `frontend/`: the playground web page (TypeScript, React, Vite)
 - `src/main.cpp`: command-line text generation
 - `scripts/export_gpt2.py`: converts HuggingFace's GPT-2 into our binary format
 - `scripts/reference_numpy.py`: a second implementation, in NumPy, used only for testing
@@ -181,6 +186,36 @@ docker run --gpus all -p 8000:8000 -v "$PWD/models:/models:ro" specdec-gpu
 
 CI builds both images on every push and smoke-tests the CPU one: it starts
 the container and generates through the API.
+
+## Playground
+
+A web page that shows speculative decoding as a proofread manuscript: GPT-2
+small's accepted guesses underlined in teal, rejected guesses struck through
+in red, and XL's own insertions marked with a proofreader's caret (‸). A
+strip below shows every XL pass: how many guesses it accepted, and when it
+earned a bonus token. Live statistics compare the speed with XL alone.
+
+- **Recorded mode** replays real runs captured on a Tesla T4
+  (`scripts/record_demo.py`) at their original speed, so the page works
+  with no server running.
+- **Live mode** streams from a running API server. When the server itself
+  serves the page (it does whenever `frontend/dist` exists), the page
+  connects automatically, so one Colab link gives a live GPU demo.
+
+Built with **TypeScript** (strict), **React** and **Vite**. The stream
+parser, the event-to-display logic and the replay timing are plain functions
+with unit tests (**Vitest**). The page was also tested end to end in a
+headless browser against the real API server: it streams, the text on screen
+equals XL-alone's text exactly, errors read as plain sentences, it works on
+a phone screen, and keyboard focus is visible.
+
+```bash
+cd frontend
+npm install
+npm test          # unit tests
+npm run dev       # development server at http://localhost:5173 (API on :8000)
+npm run build     # static site in frontend/dist, served by the API at "/"
+```
 
 ## Speed (CPU, MacBook Air)
 

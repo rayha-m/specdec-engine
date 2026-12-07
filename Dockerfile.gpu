@@ -7,6 +7,14 @@
 # T4 (sm_75), A100 (sm_80), A10/RTX 30xx (sm_86) and L4/RTX 40xx (sm_89).
 # Compiling needs no GPU, so CI builds this image to check it compiles.
 
+# Stage 1: build the web page (frontend/) into static files.
+FROM node:22-slim AS web
+WORKDIR /web
+COPY frontend/package*.json ./
+RUN npm install
+COPY frontend/ ./
+RUN npm run build
+
 FROM nvidia/cuda:12.4.1-devel-ubuntu22.04 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends g++ cmake make python3 \
     && rm -rf /var/lib/apt/lists/*
@@ -30,8 +38,10 @@ ENV TIKTOKEN_CACHE_DIR=/app/tiktoken-cache
 RUN python3 -c "import tiktoken; tiktoken.get_encoding('gpt2')"
 COPY python/specdec /app/specdec
 COPY --from=build /src/build/libspecdec.so /app/specdec/libspecdec.so
+COPY --from=web /web/dist /app/frontend
 
 ENV PYTHONPATH=/app \
+    FRONTEND_DIR=/app/frontend \
     MODEL_DIR=/models \
     DEVICE=gpu \
     TARGET_MODEL=gpt2-xl \

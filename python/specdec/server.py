@@ -11,6 +11,10 @@ Settings come from environment variables (see ServiceConfig.from_env):
 Endpoints:
     GET  /health     which models are loaded, and where
     POST /generate   generate text; streams Server-Sent Events by default
+    GET  /           the playground web page (frontend/), if it has been built
+
+Serving the page from the same server means one address gives both the page
+and the API, e.g. a single Colab link for a live GPU demo.
 
 Why Server-Sent Events (SSE): the browser receives each round the moment it
 happens over one ordinary HTTP response, which is all a one-way stream
@@ -22,11 +26,13 @@ import json
 import os
 import threading
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
@@ -109,6 +115,13 @@ def create_app(service: Optional[GenerationService] = None,
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache",
                                           "X-Accel-Buffering": "no"})
+
+    # The built web page (npm run build in frontend/), served at "/". Mounted
+    # last, so /health, /generate and /docs keep priority.
+    frontend = Path(os.environ.get("FRONTEND_DIR",
+                                   Path(__file__).resolve().parents[2] / "frontend" / "dist"))
+    if (frontend / "index.html").exists():
+        app.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")
 
     return app
 

@@ -7,8 +7,8 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install -r python/requirements.txt
@@ -19,11 +19,29 @@ jobs:
       - name: Python tests (bindings, service, FastAPI server over real HTTP)
         run: python -m pytest tests/python -v
 
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: npm install
+      - name: Type-check (TypeScript, strict)
+        run: npm run typecheck
+      - name: Unit tests (Vitest)
+        run: npm test
+      - name: Production build (Vite)
+        run: npm run build
+
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Build the CPU image
@@ -40,6 +58,7 @@ jobs:
             -d '{"prompt_ids": [5, 17, 42], "max_tokens": 20, "k": 4, "stream": false}' \
             | tee /tmp/out.json
           python -c "import json; d = json.load(open('/tmp/out.json')); assert len(d['tokens']) == 20, d"
+          curl -fs localhost:8000/ | grep -q "<title>specdec" && echo "the playground page is served"
       - name: Server logs (if anything failed)
         if: failure()
         run: docker logs api

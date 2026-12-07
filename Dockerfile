@@ -2,14 +2,23 @@
 #
 #   docker build -t specdec .
 #   docker run -p 8000:8000 -v "$PWD/models:/models:ro" specdec
-#   then open http://localhost:8000/docs
+#   then open http://localhost:8000 (the playground) or /docs (the API)
 #
 # Model files are NOT baked into the image (GPT-2 XL alone is 6 GB): they're
 # mounted at /models, so one image works with any models you've exported.
 # Pick them with -e TARGET_MODEL=... -e DRAFT_MODEL=... (file names without .bin).
 #
-# Two stages: the first has the C++ compiler and builds libspecdec; the second
-# copies only the finished library, so the final image has no build tools.
+# Three stages: one builds the web page, one has the C++ compiler and builds
+# libspecdec, and the last copies only the finished results, so the final
+# image has no build tools.
+
+# Stage 1: build the web page (frontend/) into static files.
+FROM node:22-slim AS web
+WORKDIR /web
+COPY frontend/package*.json ./
+RUN npm install
+COPY frontend/ ./
+RUN npm run build
 
 FROM python:3.12-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends g++ cmake make \
@@ -34,8 +43,10 @@ ENV TIKTOKEN_CACHE_DIR=/app/tiktoken-cache
 RUN python -c "import tiktoken; tiktoken.get_encoding('gpt2')"
 COPY python/specdec /app/specdec
 COPY --from=build /src/build/libspecdec.so /app/specdec/libspecdec.so
+COPY --from=web /web/dist /app/frontend
 
 ENV PYTHONPATH=/app \
+    FRONTEND_DIR=/app/frontend \
     MODEL_DIR=/models \
     DEVICE=cpu \
     TARGET_MODEL=gpt2 \
