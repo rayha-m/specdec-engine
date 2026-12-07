@@ -80,7 +80,8 @@ int SpeculativeDecoder::pick(const float* logits) {
 }
 
 std::vector<int> SpeculativeDecoder::generate(const std::vector<int>& prompt, int n,
-                                              const TokenCallback& on_token) {
+                                              const TokenCallback& on_token,
+                                              const RoundCallback& on_round) {
     if (prompt.empty()) throw std::runtime_error("prompt must not be empty");
     const int V = target_.config().vocab_size;
     const bool greedy = temperature_ <= 0;
@@ -170,6 +171,16 @@ std::vector<int> SpeculativeDecoder::generate(const std::vector<int>& prompt, in
         stats_.accepted += n_acc;
 
         // ---- 4. Commit, then roll both caches back to final tokens only.
+        const int room = n - (int)out.size();
+        if (on_round) {
+            RoundInfo info;
+            info.guesses = guesses;
+            info.accepted = n_acc;
+            info.next = next;
+            info.bonus = n_acc == k;
+            info.emitted = std::min(room, n_acc + 1);
+            on_round(info);
+        }
         for (int i = 0; i < n_acc && (int)out.size() < n; i++) emit(guesses[i]);
         if ((int)out.size() < n) emit(next);
         target_.rollback(base + n_acc);  // `next` is pending for the next round

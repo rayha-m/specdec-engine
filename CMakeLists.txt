@@ -3,6 +3,9 @@ project(llm_engine CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Everything is compiled as position-independent code, so it can go into the
+# shared library (libspecdec) that Python loads.
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)  # -O3; Debug builds are ~10x slower
 endif()
@@ -37,6 +40,10 @@ add_executable(gpt2 src/main.cpp)
 target_link_libraries(gpt2 PRIVATE engine)
 add_executable(bench_speculative tools/bench_speculative.cpp)
 target_link_libraries(bench_speculative PRIVATE engine)
+
+# The C interface as a shared library (libspecdec.so / .dylib) for Python.
+add_library(specdec SHARED src/c_api.cpp)
+target_link_libraries(specdec PRIVATE engine)
 
 # ---- tests: run with `ctest --test-dir build --output-on-failure` ----
 enable_testing()
@@ -95,6 +102,7 @@ if(CMAKE_CUDA_COMPILER)
   target_link_libraries(gpt2 PRIVATE engine_cuda)
   target_link_libraries(test_reference PRIVATE engine_cuda)
   target_link_libraries(bench_speculative PRIVATE engine_cuda)
+  target_link_libraries(specdec PRIVATE engine_cuda)
 
   add_executable(test_cuda_ops tests/test_cuda_ops.cu)
   target_link_libraries(test_cuda_ops PRIVATE engine_cuda)

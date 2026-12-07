@@ -1,0 +1,11 @@
+# Keep the Docker build context small: no model files (GBs), build output,
+# virtualenvs, git history or notebooks.
+build/
+models/
+.venv/
+.git/
+notebooks/
+results/
+**/__pycache__/
+*.pyc
+.DS_Store

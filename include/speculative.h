@@ -40,6 +40,19 @@ struct SpecStats {
 
 using TokenCallback = std::function<void(int)>;
 
+// What happened in one draft-then-verify round (for streaming / visualizing).
+struct RoundInfo {
+    std::vector<int> guesses;  // the draft's k guesses, in order
+    int accepted = 0;          // how many leading guesses the target accepted
+    int next = -1;             // the target's own token after them
+    bool bonus = false;        // true if all k were accepted, so `next` is a
+                               // free extra token rather than a correction
+    // Of the above, how many tokens were actually output this round; less
+    // than accepted + 1 only when the requested length ran out mid-round.
+    int emitted = 0;
+};
+using RoundCallback = std::function<void(const RoundInfo&)>;
+
 class SpeculativeDecoder {
 public:
     // k = guesses per round. Keep k <= 7 for exact greedy output: the target
@@ -50,8 +63,11 @@ public:
 
     // Generates up to n tokens after `prompt` (fewer if the context fills
     // up). Calls on_token for every token as soon as it's final.
+    // on_round (optional) is called once per round, before that round's
+    // tokens go to on_token.
     std::vector<int> generate(const std::vector<int>& prompt, int n,
-                              const TokenCallback& on_token = {});
+                              const TokenCallback& on_token = {},
+                              const RoundCallback& on_round = {});
 
     const SpecStats& stats() const { return stats_; }
 

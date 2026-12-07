@@ -70,6 +70,21 @@ int main(int argc, char** argv) {
     std::printf("   (noisy draft's acceptance rate: %.0f%%)\n", 100 * rate);
     check(rate > 0.05 && rate < 0.95, "both accepted and rejected guesses were exercised");
 
+    // ---- 1b. round reports describe exactly the tokens produced
+    {
+        gpt::SpeculativeDecoder spec(draft, target, 3);
+        std::vector<int> rebuilt;
+        bool consistent = true;
+        auto out = spec.generate(prompts[0], 37, {}, [&](const gpt::RoundInfo& r) {
+            consistent &= r.accepted <= (int)r.guesses.size() && r.emitted <= r.accepted + 1;
+            consistent &= r.bonus == (r.accepted == (int)r.guesses.size());
+            for (int i = 0; i < r.emitted; i++)
+                rebuilt.push_back(i < r.accepted ? r.guesses[i] : r.next);
+        });
+        check(consistent && rebuilt == out && out.size() == 37,
+              "round reports rebuild the exact output (37 tokens, ends mid-round)");
+    }
+
     // ---- 2. self-draft
     {
         gpt::SpeculativeDecoder spec(target_copy, target, 4);

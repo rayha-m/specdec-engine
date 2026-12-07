@@ -1,5 +1,5 @@
-# Builds the engine and runs every test on each push and pull request.
-# Uses the tiny model, so it needs no 500 MB download and finishes in seconds.
+# Runs on every push and pull request. Uses the tiny models, so it needs no
+# large downloads.
 name: CI
 on: [push, pull_request]
 
@@ -11,7 +11,37 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install numpy
+      - run: pip install -r python/requirements.txt
       - run: cmake -S . -B build
       - run: cmake --build build -j
-      - run: ctest --test-dir build --output-on-failure
+      - name: C++ tests
+        run: ctest --test-dir build --output-on-failure
+      - name: Python tests (bindings, service, FastAPI server over real HTTP)
+        run: python -m pytest tests/python -v
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the CPU image
+        run: docker build -t specdec:cpu .
+      - name: Smoke test - start the container and generate
+        run: |
+          pip install numpy
+          python scripts/make_tiny_model.py /tmp/models
+          docker run -d --name api -p 8000:8000 -v /tmp/models:/models:ro \
+            -e TARGET_MODEL=tiny -e DRAFT_MODEL=tiny_draft specdec:cpu
+          for i in $(seq 1 30); do curl -fs localhost:8000/health && break; sleep 1; done
+          echo
+          curl -fs -X POST localhost:8000/generate -H 'Content-Type: application/json' \
+            -d '{"prompt_ids": [5, 17, 42], "max_tokens": 20, "k": 4, "stream": false}' \
+            | tee /tmp/out.json
+          python -c "import json; d = json.load(open('/tmp/out.json')); assert len(d['tokens']) == 20, d"
+      - name: Server logs (if anything failed)
+        if: failure()
+        run: docker logs api
+      - name: Build the GPU image (compiles the CUDA code; no GPU needed)
+        run: docker build -f Dockerfile.gpu -t specdec:gpu .

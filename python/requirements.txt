@@ -1,0 +1,7 @@
+# Python packages for the API server (python/specdec/server.py).
+fastapi>=0.110
+uvicorn>=0.29
+tiktoken>=0.7
+# For the tests (tests/python):
+pytest>=8
+numpy>=1.24

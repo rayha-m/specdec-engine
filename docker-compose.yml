@@ -1,0 +1,26 @@
+# docker compose up            -> CPU server (GPT-2 small, distilgpt2 draft)
+# docker compose --profile gpu up api-gpu   -> GPU server (GPT-2 XL, GPT-2 draft)
+# Both read model files from ./models (export them with scripts/export_gpt2.py).
+services:
+  api:
+    build: .
+    ports: ["8000:8000"]
+    volumes: ["./models:/models:ro"]
+    environment:
+      TARGET_MODEL: gpt2
+      DRAFT_MODEL: distilgpt2
+
+  api-gpu:
+    profiles: ["gpu"]
+    build:
+      context: .
+      dockerfile: Dockerfile.gpu
+    ports: ["8000:8000"]
+    volumes: ["./models:/models:ro"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

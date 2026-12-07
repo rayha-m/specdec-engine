@@ -4,6 +4,7 @@ Run this on your Mac or in Google Colab (it needs internet + PyTorch):
     pip install torch transformers tiktoken numpy
     python scripts/export_gpt2.py                 # GPT-2 small, 124M
     python scripts/export_gpt2.py --model gpt2-xl # GPT-2 XL, 1.5B (Phase 4)
+    python scripts/export_gpt2.py --model distilgpt2  # 82M, a fast draft for CPU demos
 
 Writes to models/:
     <name>.bin            the weights
@@ -26,7 +27,7 @@ TEST_PROMPT = "Hello, my name is Rayha and I study computer science at"
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="gpt2",
-                    choices=["gpt2", "gpt2-medium", "gpt2-large", "gpt2-xl"])
+                    choices=["gpt2", "gpt2-medium", "gpt2-large", "gpt2-xl", "distilgpt2"])
     ap.add_argument("--out", default="models")
     args = ap.parse_args()
 
