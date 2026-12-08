@@ -56,6 +56,10 @@ export interface GenerateOptions {
   k: number;
   temperature: number;
   mode: Mode;
+  /** Makes already-used tokens less likely. 1 = off. */
+  repetition_penalty?: number;
+  /** Never repeat a phrase of this many tokens. 0 = off. */
+  no_repeat_ngram?: number;
 }
 
 export interface ModelDescription {

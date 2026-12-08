@@ -1,6 +1,6 @@
 // main.cpp — command-line text generation.
 //
-//   ./build/gpt2 -m models/gpt2.bin -k models/gpt2_tokenizer.bin \
+//   ./build/gpt2 -m models/gpt2.bin -k models/gpt2_tokenizer.bin
 //                -i "15496 11 616 1438 318" -n 40
 //
 // Usually you call it through scripts/generate.py, which turns your prompt
@@ -37,7 +37,9 @@ static void usage() {
         "  --gpu             run on the NVIDIA GPU (needs a CUDA build)\n"
         "  --draft DRAFT.bin speculative decoding: DRAFT guesses, MODEL checks\n"
         "  --k N             guesses per round for --draft (default 4, max 7\n"
-        "                    for output identical to MODEL alone)\n");
+        "                    for output identical to MODEL alone)\n"
+        "  --rep-penalty X   make already-used tokens less likely (1 = off, 1.2 typical)\n"
+        "  --no-repeat N     never repeat an N-token phrase (0 = off, 3 typical)\n");
 }
 
 // Loads a model on the CPU, then (for --gpu) copies it to the GPU and frees
@@ -82,6 +84,7 @@ int main(int argc, char** argv) {
     bool use_gpu = false;
     std::string draft_path;
     int spec_k = 4;
+    gpt::SamplingRules rules;
     for (int i = 1; i < argc; i++) {
         auto next = [&]() -> const char* {
             if (i + 1 >= argc) { usage(); std::exit(1); }
@@ -97,6 +100,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--gpu")) use_gpu = true;
         else if (!std::strcmp(argv[i], "--draft")) draft_path = next();
         else if (!std::strcmp(argv[i], "--k")) spec_k = std::atoi(next());
+        else if (!std::strcmp(argv[i], "--rep-penalty")) rules.repetition_penalty = (float)std::atof(next());
+        else if (!std::strcmp(argv[i], "--no-repeat")) rules.no_repeat_ngram = std::atoi(next());
         else { usage(); return 1; }
     }
     if (model_path.empty() || ids_str.empty()) { usage(); return 1; }
@@ -126,7 +131,7 @@ int main(int argc, char** argv) {
 
         if (!draft_path.empty()) {  // ---- speculative decoding
             std::unique_ptr<gpt::LanguageModel> draft = load_model(draft_path, use_gpu);
-            gpt::SpeculativeDecoder spec(*draft, model, spec_k, temp, seed);
+            gpt::SpeculativeDecoder spec(*draft, model, spec_k, temp, seed, rules);
             auto t0 = std::chrono::steady_clock::now();
             auto out = spec.generate(tokens, steps, emit);
             double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -167,6 +172,7 @@ int main(int argc, char** argv) {
         // Decode: one new token per step.
         auto t1 = clock::now();
         for (int s = 0; s < steps; s++) {
+            if (rules.active()) gpt::apply_rules(next_logits.data(), V, tokens, rules);
             int next_id = pick_token(next_logits.data(), V, temp, rng);
             tokens.push_back(next_id);
             emit(next_id);

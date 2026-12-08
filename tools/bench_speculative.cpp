@@ -1,7 +1,7 @@
 // bench_speculative.cpp — measures speculative decoding against the target
 // model decoding alone, for k = 1 .. k_max, and prints a Markdown table.
 //
-//   ./build/bench_speculative --target models/gpt2-xl.bin --draft models/gpt2.bin \
+//   ./build/bench_speculative --target models/gpt2-xl.bin --draft models/gpt2.bin
 //       --gpu -n 64 -i "ids of prompt 1" -i "ids of prompt 2" ...
 //
 // Usually run through scripts/bench_speculative.py, which turns text prompts
@@ -48,6 +48,7 @@ int main(int argc, char** argv) {
     std::string target_path, draft_path;
     bool gpu = false;
     int n = 64, k_max = 7;
+    gpt::SamplingRules rules;
     std::vector<std::vector<int>> prompts;
     for (int i = 1; i < argc; i++) {
         auto next = [&]() -> const char* {
@@ -59,6 +60,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--gpu")) gpu = true;
         else if (!std::strcmp(argv[i], "-n")) n = std::atoi(next());
         else if (!std::strcmp(argv[i], "--k-max")) k_max = std::atoi(next());
+        else if (!std::strcmp(argv[i], "--rep-penalty")) rules.repetition_penalty = (float)std::atof(next());
+        else if (!std::strcmp(argv[i], "--no-repeat")) rules.no_repeat_ngram = std::atoi(next());
         else if (!std::strcmp(argv[i], "-i")) {
             std::string s = next();
             for (char& c : s) if (c == ',') c = ' ';
@@ -83,15 +86,15 @@ int main(int argc, char** argv) {
 #endif
         auto target = load(target_path, gpu);
         auto draft = load(draft_path, gpu);
-        gpt::generate_plain(*target, prompts[0], 8);  // warm-up (first-call costs)
-        gpt::generate_plain(*draft, prompts[0], 8);
+        gpt::generate_plain(*target, prompts[0], 8, 0.0f, 42, {}, rules);  // warm-up
+        gpt::generate_plain(*draft, prompts[0], 8, 0.0f, 42, {}, rules);
 
         // Baselines: each model decoding alone.
         auto run_plain = [&](gpt::LanguageModel& m, std::vector<std::vector<int>>* outs) {
             auto t0 = Clock::now();
             long tokens = 0;
             for (const auto& p : prompts) {
-                auto out = gpt::generate_plain(m, p, n);
+                auto out = gpt::generate_plain(m, p, n, 0.0f, 42, {}, rules);
                 tokens += out.size();
                 if (outs) outs->push_back(out);
             }
@@ -103,8 +106,12 @@ int main(int argc, char** argv) {
         long total = 0;
         for (const auto& r : reference) total += r.size();
 
-        std::printf("Device: %s · target `%s` · draft `%s` · greedy · %zu prompts × %d tokens\n\n",
+        std::printf("Device: %s · target `%s` · draft `%s` · greedy · %zu prompts × %d tokens",
                     device.c_str(), target_path.c_str(), draft_path.c_str(), prompts.size(), n);
+        if (rules.active())
+            std::printf(" · repetition penalty %.2f, no repeated %d-token phrases",
+                        rules.repetition_penalty, rules.no_repeat_ngram);
+        std::printf("\n\n");
         std::printf("| Setup | tokens/s | speedup vs target | acceptance rate | "
                     "tokens per target pass | identical to target |\n");
         std::printf("|---|---:|---:|---:|---:|---:|\n");
@@ -113,7 +120,7 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
 
         for (int k = 1; k <= k_max; k++) {
-            gpt::SpeculativeDecoder spec(*draft, *target, k);
+            gpt::SpeculativeDecoder spec(*draft, *target, k, 0.0f, 42, rules);
             long drafted = 0, accepted = 0, passes = 0, generated = 0;
             size_t same = 0;
             auto t0 = Clock::now();

@@ -29,6 +29,8 @@ def main():
     ap.add_argument("-n", type=int, default=64, help="tokens per prompt")
     ap.add_argument("--k-max", type=int, default=7)
     ap.add_argument("--gpu", action="store_true")
+    ap.add_argument("--rep-penalty", type=float, default=1.0, help="1 = off; 1.2 typical")
+    ap.add_argument("--no-repeat", type=int, default=0, help="0 = off; 3 typical")
     args = ap.parse_args()
 
     import tiktoken
@@ -40,6 +42,7 @@ def main():
            "-n", str(args.n), "--k-max", str(args.k_max)]
     if args.gpu:
         cmd.append("--gpu")
+    cmd += ["--rep-penalty", str(args.rep_penalty), "--no-repeat", str(args.no_repeat)]
     for p in PROMPTS:
         cmd += ["-i", " ".join(map(str, enc.encode(p)))]
 
@@ -50,7 +53,8 @@ def main():
     table = res.stdout.replace(os.path.join(ROOT, "models") + os.sep, "")
     print(table)
     os.makedirs(os.path.join(ROOT, "results"), exist_ok=True)
-    path = os.path.join(ROOT, "results", f"speculative_{args.target}.md")
+    suffix = "_norepeat" if args.rep_penalty != 1.0 or args.no_repeat else ""
+    path = os.path.join(ROOT, "results", f"speculative_{args.target}{suffix}.md")
     with open(path, "w") as f:
         f.write(table)
     print(f"saved to {os.path.relpath(path, ROOT)}")

@@ -84,6 +84,7 @@ def test_generate_streams_server_sent_events(base_url):
     ({"prompt": "a", "k": 9}, 422),                 # out of range: caught by FastAPI
     ({"prompt": "a", "mode": "fast"}, 422),
     ({"prompt": "a", "max_tokens": "lots"}, 422),
+    ({"prompt": "a", "repetition_penalty": 3}, 422),
     ({"prompt": "a", "prompt_ids": [1]}, 400),      # caught by our own checks
     ({"prompt_ids": [500]}, 400),
     ({"prompt": "a", "max_tokens": 51}, 400),
@@ -124,3 +125,11 @@ def test_docs_example_request_is_valid(base_url):
     example["max_tokens"] = 10  # the test server's limit is 50
     out = json.load(post(base_url + "/generate", example))
     assert len(out["tokens"]) == 10
+
+
+def test_rules_over_http(base_url):
+    body = {"prompt": "The best thing", "max_tokens": 20, "stream": False,
+            "repetition_penalty": 1.2, "no_repeat_ngram": 3}
+    spec = json.load(post(base_url + "/generate", body))
+    target = json.load(post(base_url + "/generate", {**body, "mode": "target"}))
+    assert spec["tokens"] == target["tokens"]

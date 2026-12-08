@@ -24,6 +24,27 @@
 
 namespace gpt {
 
+// Rules that reshape the target's scores before a token is chosen, to stop
+// greedy GPT-2 from looping ("It's a great school. It's a great school...").
+// Each rule depends only on the scores and the text so far, so the target
+// alone and the target checking draft guesses still make identical choices.
+struct SamplingRules {
+    // CTRL-style penalty (Keskar et al. 2019): every token already in the
+    // text has its score divided by this (if positive) or multiplied by it
+    // (if negative), making it less likely. 1 = off; 1.2 is typical.
+    float repetition_penalty = 1.0f;
+    // Never repeat any phrase of this many tokens: a token that would
+    // complete an n-token phrase already in the text is forbidden. 0 = off.
+    int no_repeat_ngram = 0;
+
+    bool active() const { return repetition_penalty != 1.0f || no_repeat_ngram > 0; }
+};
+
+// Applies `rules` to one row of V logits, given every token before the one
+// being predicted (prompt + output so far).
+void apply_rules(float* logits, int V, const std::vector<int>& context,
+                 const SamplingRules& rules);
+
 struct SpecStats {
     long drafted = 0;        // guesses the draft model made
     long accepted = 0;       // guesses the target agreed with
@@ -59,7 +80,8 @@ public:
     // then checks k+1 <= 8 tokens per batch, the size the GPU kernels handle
     // bit-exactly.
     SpeculativeDecoder(LanguageModel& draft, LanguageModel& target, int k,
-                       float temperature = 0.0f, unsigned seed = 42);
+                       float temperature = 0.0f, unsigned seed = 42,
+                       SamplingRules rules = {});
 
     // Generates up to n tokens after `prompt` (fewer if the context fills
     // up). Calls on_token for every token as soon as it's final.
@@ -80,6 +102,7 @@ private:
     LanguageModel& target_;
     int k_;
     float temperature_;
+    SamplingRules rules_;
     std::mt19937 rng_;
     SpecStats stats_;
 };
@@ -88,6 +111,7 @@ private:
 // that speculative decoding is measured against (and, for greedy, must match).
 std::vector<int> generate_plain(LanguageModel& model, const std::vector<int>& prompt,
                                 int n, float temperature = 0.0f, unsigned seed = 42,
-                                const TokenCallback& on_token = {});
+                                const TokenCallback& on_token = {},
+                                const SamplingRules& rules = {});
 
 }  // namespace gpt

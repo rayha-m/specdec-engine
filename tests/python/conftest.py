@@ -49,5 +49,9 @@ def models(tiny_dir):
 def service(models):
     from specdec.service import GenerationService
     target, draft = models
-    return GenerationService(target, draft, FakeTokenizer(), target_name="tiny",
-                             draft_name="tiny_draft", max_tokens_limit=50)
+    svc = GenerationService(target, draft, FakeTokenizer(), target_name="tiny",
+                            draft_name="tiny_draft", max_tokens_limit=50)
+    yield svc
+    # A test may stop reading a stream early; let that generation finish
+    # before the shared models are used again or freed.
+    assert svc.wait_idle(), "a generation never finished"

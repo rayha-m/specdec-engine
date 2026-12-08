@@ -52,6 +52,8 @@ def test_plain_mode_streams_token_events(service):
     ({"prompt": "a", "max_tokens": 51}, "max_tokens"),
     ({"prompt": "a", "max_tokens": 5, "mode": "fast"}, "mode must be"),
     ({"prompt": "a", "max_tokens": 5, "k": 8}, "k must be"),
+    ({"prompt": "a", "max_tokens": 5, "repetition_penalty": 0.9}, "repetition_penalty"),
+    ({"prompt": "a", "max_tokens": 5, "no_repeat_ngram": 11}, "no_repeat_ngram"),
 ])
 def test_bad_requests_are_rejected(service, kw, msg):
     with pytest.raises(RequestError, match=msg):
@@ -110,3 +112,42 @@ def test_a_client_that_gave_up_never_starts_the_engine(service):
     cancel = threading.Event()
     cancel.set()  # e.g. the browser closed while this request waited in line
     assert list(service.stream(service.params(prompt="a", max_tokens=5), cancel)) == []
+
+
+def test_rules_pass_through_and_keep_modes_identical(service):
+    rules = dict(repetition_penalty=1.25, no_repeat_ngram=3)
+    spec = service.run(service.params(prompt="hello", max_tokens=25, **rules))
+    target = service.run(service.params(prompt="hello", max_tokens=25, mode="target", **rules))
+    plain = service.run(service.params(prompt="hello", max_tokens=25, mode="target"))
+    assert spec["tokens"] == target["tokens"] != plain["tokens"]
+    start = next(service.stream(service.params(prompt="hi", max_tokens=3, **rules)))
+    assert start["data"]["repetition_penalty"] == 1.25 and start["data"]["no_repeat_ngram"] == 3
+
+
+def test_close_waits_for_a_running_generation(tiny_dir, monkeypatch):
+    import time
+
+    import specdec.service as service_module
+    from conftest import FakeTokenizer
+    from specdec import Model
+    from specdec.service import GenerationService
+
+    # Slow every round down, so the generation is certainly still running
+    # when close() is called (the tiny models are otherwise done in ~1 ms).
+    real = service_module.generate_speculative
+
+    def slow(*args, on_round=None, **kwargs):
+        def paused(r):
+            time.sleep(0.01)
+            on_round(r)
+        return real(*args, on_round=paused, **kwargs)
+
+    monkeypatch.setattr(service_module, "generate_speculative", slow)
+    svc = GenerationService(Model(tiny_dir / "tiny.bin"), Model(tiny_dir / "tiny_draft.bin"),
+                            FakeTokenizer(), max_tokens_limit=50)
+    stream = svc.stream(svc.params(prompt="a", max_tokens=50))
+    assert next(stream)["event"] == "start"  # generation is now running...
+    svc.close()  # ...so this must wait, not free the models under it (that crashes)
+    rest = [ev["event"] for ev in stream]
+    assert rest[-1] == "done"  # the generation finished normally
+    assert svc.target._handle is None and svc.draft._handle is None

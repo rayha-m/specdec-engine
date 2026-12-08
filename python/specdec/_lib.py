@@ -62,10 +62,11 @@ lib.sd_model_free.restype = None
 lib.sd_model_get_info.argtypes = [ctypes.c_void_p, ctypes.POINTER(ModelInfo)]
 lib.sd_model_get_info.restype = None
 lib.sd_generate.argtypes = [ctypes.c_void_p, _int_p, ctypes.c_int, ctypes.c_int, ctypes.c_float,
-                            ctypes.c_uint, TOKEN_FN, ctypes.c_void_p, ctypes.POINTER(Stats), *_err]
+                            ctypes.c_uint, ctypes.c_float, ctypes.c_int, TOKEN_FN,
+                            ctypes.c_void_p, ctypes.POINTER(Stats), *_err]
 lib.sd_generate.restype = ctypes.c_int
 lib.sd_generate_speculative.argtypes = [
     ctypes.c_void_p, ctypes.c_void_p, _int_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-    ctypes.c_float, ctypes.c_uint, TOKEN_FN, ROUND_FN, ctypes.c_void_p, ctypes.POINTER(Stats),
-    *_err]
+    ctypes.c_float, ctypes.c_uint, ctypes.c_float, ctypes.c_int, TOKEN_FN, ROUND_FN,
+    ctypes.c_void_p, ctypes.POINTER(Stats), *_err]
 lib.sd_generate_speculative.restype = ctypes.c_int

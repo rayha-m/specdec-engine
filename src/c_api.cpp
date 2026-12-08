@@ -44,6 +44,16 @@ void fill_stats(sd_stats* out, const gpt::SpecStats& s, double total_secs) {
     out->total_secs = total_secs;
 }
 
+gpt::SamplingRules make_rules(float repetition_penalty, int no_repeat_ngram) {
+    if (!(repetition_penalty >= 1.0f))  // also rejects NaN
+        throw std::runtime_error("repetition_penalty must be at least 1");
+    if (no_repeat_ngram < 0) throw std::runtime_error("no_repeat_ngram must be 0 or more");
+    gpt::SamplingRules r;
+    r.repetition_penalty = repetition_penalty;
+    r.no_repeat_ngram = no_repeat_ngram;
+    return r;
+}
+
 double seconds_since(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
 }
@@ -111,7 +121,8 @@ void sd_model_get_info(const sd_model* m, sd_model_info* info) {
 }
 
 int sd_generate(sd_model* model, const int* prompt, int n_prompt, int max_tokens,
-                float temperature, unsigned seed, sd_token_fn on_token, void* user,
+                float temperature, unsigned seed, float repetition_penalty,
+                int no_repeat_ngram, sd_token_fn on_token, void* user,
                 sd_stats* stats, char* err, size_t err_len) {
     long long generated = 0;
     auto t0 = std::chrono::steady_clock::now();
@@ -127,7 +138,7 @@ int sd_generate(sd_model* model, const int* prompt, int n_prompt, int max_tokens
         gpt::generate_plain(*model->model, p, max_tokens, temperature, seed, [&](int t) {
             generated++;
             if (on_token && on_token(user, t)) throw StopRequested{};
-        });
+        }, make_rules(repetition_penalty, no_repeat_ngram));
         report();
         return 0;
     } catch (const StopRequested&) {
@@ -143,14 +154,16 @@ int sd_generate(sd_model* model, const int* prompt, int n_prompt, int max_tokens
 
 int sd_generate_speculative(sd_model* draft, sd_model* target, const int* prompt,
                             int n_prompt, int max_tokens, int k, float temperature,
-                            unsigned seed, sd_token_fn on_token, sd_round_fn on_round,
+                            unsigned seed, float repetition_penalty, int no_repeat_ngram,
+                            sd_token_fn on_token, sd_round_fn on_round,
                             void* user, sd_stats* stats, char* err, size_t err_len) {
     auto t0 = std::chrono::steady_clock::now();
     std::unique_ptr<gpt::SpeculativeDecoder> spec;
     try {
         if (!draft || !target) throw std::runtime_error("model is NULL");
-        spec = std::make_unique<gpt::SpeculativeDecoder>(*draft->model, *target->model, k,
-                                                         temperature, seed);
+        spec = std::make_unique<gpt::SpeculativeDecoder>(
+            *draft->model, *target->model, k, temperature, seed,
+            make_rules(repetition_penalty, no_repeat_ngram));
         std::vector<int> p(prompt, prompt + n_prompt);
         gpt::RoundCallback round_cb;
         if (on_round)

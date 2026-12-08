@@ -83,6 +83,25 @@ Every round yields between 1 and k+1 tokens for a single XL pass.
 | A token's logits don't depend on the batch it was verified in | 8-token batch vs. 8 single steps: 0 logits may differ, CPU and GPU (`test_reference`) |
 | With sampling, every token follows XL's own distribution | rejection sampling (accept with prob. min(1, p/q), else sample max(0, p−q)); 40,000 samples, distance from the exact distribution < 0.04 on tokens 1 and 2 |
 | The tests can actually catch bugs | three planted bugs (no rollback, always accept, resample from p instead of p−q) each make the suite fail |
+| Anti-repetition rules don't break any of this | greedy still identical for k = 1..7 with the rules on; no 3-token phrase ever repeats; sampling follows the rule-adjusted distribution; two planted bugs (rules ignoring accepted guesses, bonus token skipping the rules) are caught |
+
+### Anti-repetition rules
+
+Greedy GPT-2 tends to loop (*"It's a great school. It's a great school."*),
+a well-known problem with always picking the most likely token. Two standard
+rules fix it, both optional (`repetition_penalty`, `no_repeat_ngram` in the
+API; on by default in the playground):
+
+- **Repetition penalty** (CTRL, Keskar et al. 2019): every token already in
+  the text has its score divided by the penalty (multiplied, if negative).
+- **No-repeat n-gram:** a token that would complete an n-token phrase
+  already in the text is forbidden.
+
+Each rule depends only on XL's scores and the text so far. When XL checks
+guess *i*, the rules see exactly the text XL alone would have seen at that
+point (the final tokens plus guesses 0..i−1), so with or without the draft,
+XL makes identical choices. The draft applies the same rules to its own
+guesses, which keeps its acceptance rate up.
 
 Two kernel changes make this work: the GEMV and output-layer kernels read
 each weight **once per batch** of up to 8 tokens (instead of once per token),

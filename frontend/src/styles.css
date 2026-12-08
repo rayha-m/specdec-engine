@@ -208,6 +208,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .how ol { margin: 0; padding-left: 1.4rem; display: grid; gap: 10px; }
 .how li { padding-left: 4px; }
 .how li::marker { font-family: var(--serif); font-weight: 600; color: var(--xl); }
+.how p { margin: 18px 0 0; color: var(--muted); }
 .foot { color: var(--muted); font-size: 0.9rem; margin-top: 28px; }
 
 @media (max-width: 860px) {

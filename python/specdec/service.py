@@ -57,6 +57,8 @@ class GenerationParams:
     k: int = 4
     mode: str = "speculative"
     seed: int = 42
+    repetition_penalty: float = 1.0  # 1 = off
+    no_repeat_ngram: int = 0          # 0 = off
 
 
 def _stats_dict(s: Stats) -> dict:
@@ -97,10 +99,20 @@ class GenerationService:
         return cls(target, draft, tokenizer, target_name=cfg.target, draft_name=cfg.draft,
                    max_tokens_limit=cfg.max_tokens_limit)
 
+    def wait_idle(self, timeout: float = 30.0) -> bool:
+        """Blocks until no generation is running. True if idle within `timeout`."""
+        if not self._lock.acquire(timeout=timeout):
+            return False
+        self._lock.release()
+        return True
+
     def close(self) -> None:
-        self.target.close()
-        if self.draft:
-            self.draft.close()
+        """Frees the models, after any running generation has stopped (freeing
+        them mid-generation would pull memory out from under the engine)."""
+        with self._lock:
+            self.target.close()
+            if self.draft:
+                self.draft.close()
 
     # ------------------------------------------------------------------ info
 
@@ -123,7 +135,8 @@ class GenerationService:
 
     def params(self, *, prompt: Optional[str] = None, prompt_ids: Optional[list[int]] = None,
                max_tokens: int = 64, temperature: float = 0.0, k: int = 4,
-               mode: str = "speculative", seed: int = 42) -> GenerationParams:
+               mode: str = "speculative", seed: int = 42,
+               repetition_penalty: float = 1.0, no_repeat_ngram: int = 0) -> GenerationParams:
         """Checks a request and turns it into GenerationParams (raises RequestError)."""
         if (prompt is None) == (prompt_ids is None):
             raise RequestError("give exactly one of `prompt` (text) or `prompt_ids` (token ids)")
@@ -144,7 +157,12 @@ class GenerationService:
             raise RequestError(f"mode {mode!r} needs a draft model, and none is loaded")
         if not 1 <= k <= 7:
             raise RequestError("k must be between 1 and 7")
-        return GenerationParams(ids, max_tokens, temperature, k, mode, seed)
+        if not 1.0 <= repetition_penalty <= 2.0:
+            raise RequestError("repetition_penalty must be between 1 (off) and 2")
+        if not 0 <= no_repeat_ngram <= 10:
+            raise RequestError("no_repeat_ngram must be between 0 (off) and 10")
+        return GenerationParams(ids, max_tokens, temperature, k, mode, seed,
+                                repetition_penalty, no_repeat_ngram)
 
     # ------------------------------------------------------------ generation
 
@@ -182,16 +200,21 @@ class GenerationService:
                     put("start", {"mode": p.mode, "prompt_tokens": len(p.prompt_ids),
                                   "target": self.target_name,
                                   "draft": self.draft_name if p.mode != "target" else None,
-                                  "k": p.k if p.mode == "speculative" else None})
+                                  "k": p.k if p.mode == "speculative" else None,
+                                  "repetition_penalty": p.repetition_penalty,
+                                  "no_repeat_ngram": p.no_repeat_ngram})
+                    rules = dict(repetition_penalty=p.repetition_penalty,
+                                 no_repeat_ngram=p.no_repeat_ngram)
                     if p.mode == "speculative":
                         res = generate_speculative(self.draft, self.target, p.prompt_ids,
                                                    p.max_tokens, k=p.k,
                                                    temperature=p.temperature, seed=p.seed,
+                                                   **rules,
                                                    on_token=lambda _t: cancel.is_set(),
                                                    on_round=on_round)
                     else:
                         res = generate(model, p.prompt_ids, p.max_tokens,
-                                       temperature=p.temperature, seed=p.seed,
+                                       temperature=p.temperature, seed=p.seed, **rules,
                                        on_token=on_token_plain)
                     put("done", {"text": self.tokenizer.decode_bytes(res.tokens)
                                  .decode("utf-8", errors="replace"),

@@ -54,16 +54,21 @@ sd_model* sd_model_load(const char* path, int use_gpu, char* err, size_t err_len
 void sd_model_free(sd_model* model);
 void sd_model_get_info(const sd_model* model, sd_model_info* info);
 
+/* Anti-repetition rules (see SamplingRules in speculative.h):
+ * repetition_penalty 1 = off (1.2 is typical); no_repeat_ngram 0 = off. */
+
 /* Ordinary generation with one model. */
 int sd_generate(sd_model* model, const int* prompt, int n_prompt, int max_tokens,
-                float temperature, unsigned seed, sd_token_fn on_token, void* user,
+                float temperature, unsigned seed, float repetition_penalty,
+                int no_repeat_ngram, sd_token_fn on_token, void* user,
                 sd_stats* stats, char* err, size_t err_len);
 
 /* Speculative decoding: `draft` guesses k tokens, `target` checks them.
  * on_round may be NULL. */
 int sd_generate_speculative(sd_model* draft, sd_model* target, const int* prompt,
                             int n_prompt, int max_tokens, int k, float temperature,
-                            unsigned seed, sd_token_fn on_token, sd_round_fn on_round,
+                            unsigned seed, float repetition_penalty, int no_repeat_ngram,
+                            sd_token_fn on_token, sd_round_fn on_round,
                             void* user, sd_stats* stats, char* err, size_t err_len);
 
 #ifdef __cplusplus

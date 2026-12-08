@@ -83,3 +83,23 @@ def test_errors_become_python_exceptions(tiny_dir, models):
     if not cuda_available():
         with pytest.raises(EngineError, match="no GPU support"):
             Model(tiny_dir / "tiny.bin", gpu=True)
+
+
+@pytest.mark.parametrize("k", [1, 3, 5, 7])
+def test_anti_repetition_rules_keep_output_exact(models, k):
+    target, draft = models
+    rules = dict(repetition_penalty=1.3, no_repeat_ngram=3)
+    for prompt in PROMPTS:
+        plain = generate(target, prompt, 30, **rules)
+        spec = generate_speculative(draft, target, prompt, 30, k=k, **rules)
+        assert spec.tokens == plain.tokens
+        text = prompt + plain.tokens
+        trigrams = [tuple(text[i:i + 3]) for i in range(len(text) - 2)]
+        assert len(trigrams) == len(set(trigrams)), "a 3-token phrase repeated"
+
+
+def test_bad_rule_values_are_rejected(models):
+    with pytest.raises(EngineError, match="repetition_penalty"):
+        generate(models[0], [1, 2], 5, repetition_penalty=0.5)
+    with pytest.raises(EngineError, match="no_repeat_ngram"):
+        generate(models[0], [1, 2], 5, no_repeat_ngram=-1)

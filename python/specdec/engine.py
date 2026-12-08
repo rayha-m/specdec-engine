@@ -194,20 +194,23 @@ def _prompt_array(prompt_ids: Sequence[int]):
 
 def generate(model: Model, prompt_ids: Sequence[int], max_tokens: int, *,
              temperature: float = 0.0, seed: int = 42,
+             repetition_penalty: float = 1.0, no_repeat_ngram: int = 0,
              on_token: Optional[Callable[[int], Optional[bool]]] = None) -> Result:
-    """Ordinary generation with one model. temperature 0 = always the top token."""
+    """Ordinary generation with one model. temperature 0 = always the top token.
+    repetition_penalty (1 = off) and no_repeat_ngram (0 = off) curb looping."""
     cb = _Callbacks(on_token, None)
     err = ctypes.create_string_buffer(_ERR_LEN)
     stats = _lib.Stats()
     status = lib.sd_generate(model.handle, _prompt_array(prompt_ids), len(prompt_ids), max_tokens,
-                             temperature, seed, cb.token_fn, None, ctypes.byref(stats),
-                             err, _ERR_LEN)
+                             temperature, seed, repetition_penalty, no_repeat_ngram,
+                             cb.token_fn, None, ctypes.byref(stats), err, _ERR_LEN)
     return cb.finish(status, err, stats)
 
 
 def generate_speculative(draft: Model, target: Model, prompt_ids: Sequence[int],
                          max_tokens: int, *, k: int = 4, temperature: float = 0.0,
-                         seed: int = 42,
+                         seed: int = 42, repetition_penalty: float = 1.0,
+                         no_repeat_ngram: int = 0,
                          on_token: Optional[Callable[[int], Optional[bool]]] = None,
                          on_round: Optional[Callable[[Round], None]] = None) -> Result:
     """Speculative decoding: `draft` guesses k tokens per round, `target` checks them."""
@@ -216,6 +219,7 @@ def generate_speculative(draft: Model, target: Model, prompt_ids: Sequence[int],
     stats = _lib.Stats()
     status = lib.sd_generate_speculative(draft.handle, target.handle, _prompt_array(prompt_ids),
                                          len(prompt_ids), max_tokens, k, temperature, seed,
+                                         repetition_penalty, no_repeat_ngram,
                                          cb.token_fn, cb.round_fn, None, ctypes.byref(stats),
                                          err, _ERR_LEN)
     return cb.finish(status, err, stats)

@@ -45,7 +45,8 @@ class GenerateRequest(BaseModel):
     # which the server (correctly) rejects, since only one is allowed.
     model_config = ConfigDict(json_schema_extra={"examples": [{
         "prompt": "The best thing about Texas A&M is", "max_tokens": 40,
-        "temperature": 0.0, "k": 5, "mode": "speculative", "stream": False}]})
+        "temperature": 0.0, "k": 5, "mode": "speculative",
+        "repetition_penalty": 1.2, "no_repeat_ngram": 3, "stream": False}]})
 
     prompt: Optional[str] = Field(None, description="Text to continue.")
     prompt_ids: Optional[list[int]] = Field(None, description="Or: token ids to continue.")
@@ -57,6 +58,11 @@ class GenerateRequest(BaseModel):
         "speculative", description="speculative = draft guesses, target checks; "
                                    "target / draft = that model alone.")
     seed: int = Field(42, ge=0, description="Random seed (used when temperature > 0).")
+    repetition_penalty: float = Field(
+        1.0, ge=1.0, le=2.0,
+        description="Makes tokens already in the text less likely (CTRL-style). 1 = off; 1.2 is typical.")
+    no_repeat_ngram: int = Field(
+        0, ge=0, le=10, description="Never repeat a phrase of this many tokens. 0 = off; 3 is typical.")
     stream: bool = Field(True, description="Stream Server-Sent Events, or return one JSON.")
 
 
@@ -96,7 +102,9 @@ def create_app(service: Optional[GenerationService] = None,
         try:
             params = svc.params(prompt=req.prompt, prompt_ids=req.prompt_ids,
                                 max_tokens=req.max_tokens, temperature=req.temperature,
-                                k=req.k, mode=req.mode, seed=req.seed)
+                                k=req.k, mode=req.mode, seed=req.seed,
+                                repetition_penalty=req.repetition_penalty,
+                                no_repeat_ngram=req.no_repeat_ngram)
         except RequestError as e:
             raise HTTPException(status_code=400, detail=str(e))
 

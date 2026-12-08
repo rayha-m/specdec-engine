@@ -18,6 +18,12 @@ const PRESETS = [
 
 type Source = "recorded" | "live";
 
+// Greedy GPT-2 tends to loop ("It's a great school. It's a great school.").
+// These standard rules stop that; they're applied to XL's scores the same way
+// with or without the draft, so the output stays identical.
+const AVOID_REPETITION = { repetition_penalty: 1.2, no_repeat_ngram: 3 };
+const ALLOW_REPETITION = { repetition_penalty: 1, no_repeat_ngram: 0 };
+
 export default function App() {
   const [state, dispatch] = useReducer(reduce, initialState);
   const [source, setSource] = useState<Source>("recorded");
@@ -34,6 +40,8 @@ export default function App() {
   const [k, setK] = useState(5);
   const [maxTokens, setMaxTokens] = useState(60);
   const [temperature, setTemperature] = useState(0);
+  const [avoidRepetition, setAvoidRepetition] = useState(true);
+  const rules = avoidRepetition ? AVOID_REPETITION : ALLOW_REPETITION;
   const [showRejected, setShowRejected] = useState(true);
   const [baselineTps, setBaselineTps] = useState<number | null>(null);
   const [timingBaseline, setTimingBaseline] = useState(false);
@@ -102,7 +110,8 @@ export default function App() {
     dispatch({ type: "begin", prompt, now: performance.now() });
     setBaselineTps(null);
     try {
-      await streamGenerate(serverUrl, { prompt, mode, k, max_tokens: maxTokens, temperature }, onEvent, ctrl.signal);
+      await streamGenerate(serverUrl, { prompt, mode, k, max_tokens: maxTokens, temperature, ...rules },
+        onEvent, ctrl.signal);
       if (ctrl.signal.aborted) dispatch({ type: "stopped" });
     } catch (e) {
       dispatch({ type: "fail", message: (e as Error).message });
@@ -114,7 +123,7 @@ export default function App() {
     setTimingBaseline(true);
     try {
       let tps: number | null = null;
-      await streamGenerate(serverUrl, { prompt: state.prompt, mode: "target", k, max_tokens: maxTokens, temperature },
+      await streamGenerate(serverUrl, { prompt: state.prompt, mode: "target", k, max_tokens: maxTokens, temperature, ...rules },
         (ev) => { if (ev.event === "done") tps = ev.data.stats.tokens_per_second; });
       setBaselineTps(tps);
     } catch (e) {
@@ -203,7 +212,12 @@ export default function App() {
                 <input type="checkbox" checked={slowMotion} onChange={(e) => setSlowMotion(e.target.checked)} />
                 Slow motion (4× slower)
               </label>
-              {recorded && <span className="hint">k = {recorded.options.k} guesses per round</span>}
+              {recorded && (
+                <span className="hint">
+                  k = {recorded.options.k} guesses per round
+                  {(recorded.options.repetition_penalty ?? 1) > 1 ? ", avoiding repetition" : ""}
+                </span>
+              )}
               <button className="primary" onClick={() => void playRecorded(runIndex, slowMotion, recordings)}>
                 Replay
               </button>
@@ -238,6 +252,10 @@ export default function App() {
                 Length
                 <input type="number" min={1} max={health?.max_tokens_limit ?? 512} value={maxTokens}
                   onChange={(e) => setMaxTokens(Number(e.target.value))} />
+              </label>
+              <label className="check" title="Repetition penalty 1.2 and no repeated 3-word phrases">
+                <input type="checkbox" checked={avoidRepetition} onChange={(e) => setAvoidRepetition(e.target.checked)} />
+                Avoid repetition
               </label>
               <label>
                 Temperature
@@ -287,6 +305,12 @@ export default function App() {
           <li>Guesses are kept up to the first one XL disagrees with. XL's own choice is inserted there, or, if every guess was right, XL adds one extra token for free.</li>
           <li>Both models roll their memory back to the kept text, and the next round starts. A guess is only kept if it's exactly what XL would have written, so the text never changes.</li>
         </ol>
+        <p>
+          Left to itself, GPT-2 tends to repeat a sentence over and over. So by default it's steered away from
+          repetition: words it has already used get a small penalty, and it may never repeat a three-word phrase.
+          Both rules adjust XL's own scores the same way whether or not the draft is helping, so the speedup still
+          never changes a word.
+        </p>
         <p className="foot">
           Engine, CUDA kernels, API and this page: <a href={REPO}>github.com/rayha-m/specdec-engine</a>
         </p>
