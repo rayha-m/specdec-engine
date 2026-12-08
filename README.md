@@ -7,7 +7,8 @@ GPT-2 XL verifies them in batches, with output identical to XL alone.
 **Status: all 6 phases complete:** engine, KV cache, CUDA kernels, speculative decoding,
 streaming API and a web playground.
 
-<!-- playground link -->
+**▶ Try it: [specdec-engine.vercel.app](https://specdec-engine.vercel.app/)**: watch GPT-2 XL
+proofread GPT-2 small's guesses, replayed from real runs on a Tesla T4.
 
 Run it live on a free GPU:
 [![Phase 6 notebook](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/rayha-m/specdec-engine/blob/master/notebooks/phase6_playground.ipynb)
@@ -195,6 +196,8 @@ in red, and XL's own insertions marked with a proofreader's caret (‸). A
 strip below shows every XL pass: how many guesses it accepted, and when it
 earned a bonus token. Live statistics compare the speed with XL alone.
 
+Live at **[specdec-engine.vercel.app](https://specdec-engine.vercel.app/)**.
+
 - **Recorded mode** replays real runs captured on a Tesla T4
   (`scripts/record_demo.py`) at their original speed, so the page works
   with no server running.
@@ -208,6 +211,16 @@ with unit tests (**Vitest**). The page was also tested end to end in a
 headless browser against the real API server: it streams, the text on screen
 equals XL-alone's text exactly, errors read as plain sentences, it works on
 a phone screen, and keyboard focus is visible.
+
+Recorded on a Tesla T4 (GPT-2 XL with GPT-2 small drafting, k = 5, greedy,
+60 tokens each). These are the runs the live site replays:
+
+| Prompt | With the draft | XL alone | Speedup | Guesses accepted | Same text as XL alone |
+|---|---:|---:|---:|---:|---:|
+| The best thing about Texas A&M is | 47.97 tok/s | 25.23 tok/s | 1.90× | 50% | ✓ |
+| In 1969, Neil Armstrong became the first person to | 65.53 tok/s | 25.14 tok/s | **2.61×** | 72% | ✓ |
+| def fibonacci(n): ... | 44.30 tok/s | 24.30 tok/s | 1.82× | 49% | ✓ |
+| The stock market fell sharply on Monday after | 43.14 tok/s | 25.32 tok/s | 1.70× | 40% | ✓ |
 
 ```bash
 cd frontend
