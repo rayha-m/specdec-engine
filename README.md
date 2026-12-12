@@ -255,15 +255,15 @@ headless browser against the real API server: it streams, the text on screen
 equals XL-alone's text exactly, errors read as plain sentences, it works on
 a phone screen, and keyboard focus is visible.
 
-Recorded on a Tesla T4 (GPT-2 XL with GPT-2 small drafting, k = 5, greedy,
-60 tokens each). These are the runs the live site replays:
+Recorded on a Tesla T4 (GPT-2 XL with GPT-2 small drafting, k = 2, greedy,
+60 tokens each, anti-repetition rules on). These are the runs the live site replays:
 
 | Prompt | With the draft | XL alone | Speedup | Guesses accepted | Same text as XL alone |
 |---|---:|---:|---:|---:|---:|
-| The best thing about Texas A&M is | 47.97 tok/s | 25.23 tok/s | 1.90× | 50% | ✓ |
-| In 1969, Neil Armstrong became the first person to | 65.53 tok/s | 25.14 tok/s | **2.61×** | 72% | ✓ |
-| def fibonacci(n): ... | 44.30 tok/s | 24.30 tok/s | 1.82× | 49% | ✓ |
-| The stock market fell sharply on Monday after | 43.14 tok/s | 25.32 tok/s | 1.70× | 40% | ✓ |
+| The best thing about Texas A&M is | 32.02 tok/s | 23.50 tok/s | 1.36× | 35% | ✓ |
+| In 1969, Neil Armstrong became the first person to | 35.50 tok/s | 23.40 tok/s | 1.52× | 45% | ✓ |
+| def fibonacci(n): ... | 25.69 tok/s | 22.43 tok/s | 1.15× | 21% | ✓ |
+| The stock market fell sharply on Monday after | 37.26 tok/s | 23.41 tok/s | **1.59×** | 50% | ✓ |
 
 ```bash
 cd frontend
