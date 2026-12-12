@@ -51,7 +51,7 @@ def record_stream(server, body):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--server", default="http://localhost:8000")
-    ap.add_argument("--k", type=int, default=5)
+    ap.add_argument("--k", type=int, default=2)  # fastest k with the rules on
     ap.add_argument("--max-tokens", type=int, default=60)
     ap.add_argument("--rep-penalty", type=float, default=1.2, help="1 = off")
     ap.add_argument("--no-repeat", type=int, default=3, help="0 = off")

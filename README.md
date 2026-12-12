@@ -108,7 +108,7 @@ each weight **once per batch** of up to 8 tokens (instead of once per token),
 and each token keeps its own accumulator in a fixed order, so batching
 changes no bits.
 
-### Results (Tesla T4, GPT-2 small drafting for GPT-2 XL, greedy, 4 prompts × 64 tokens)
+### Results (Tesla T4, GPT-2 small drafting for GPT-2 XL, greedy, 4 prompts × 64 tokens, no anti-repetition rules)
 
 | Setup | tokens/s | speedup vs XL | acceptance rate | tokens per XL pass | identical to XL |
 |---|---:|---:|---:|---:|---:|
@@ -132,6 +132,30 @@ changes no bits.
   8-token batch gives the same logits as 8 single steps (0 of 402,056 differ).
 - With sampling (temperature 0.8), acceptance drops to ~38%: two random
   draws disagree more often than two greedy picks.
+
+### Results with the anti-repetition rules (what the playground uses)
+
+Same setup, with a repetition penalty of 1.2 and no repeated 3-token phrases:
+
+| Setup | tokens/s | speedup vs XL | acceptance rate | tokens per XL pass | identical to XL |
+|---|---:|---:|---:|---:|---:|
+| GPT-2 XL alone | 24.2 | 1.00× | – | 1.00 | 256/256 |
+| GPT-2 small alone | 281.7 | 11.62× | – | – | – |
+| speculative, k=1 | 32.0 | 1.32× | 51% | 1.51 | 256/256 |
+| **speculative, k=2** | **32.5** | **1.34×** | 36% | 1.72 | 256/256 |
+| speculative, k=3 | 30.1 | 1.24× | 29% | 1.87 | 256/256 |
+| speculative, k=4 | 27.9 | 1.15× | 24% | 1.92 | 256/256 |
+| speculative, k=5 | 26.4 | 1.09× | 20% | 1.98 | 256/256 |
+| speculative, k=6 | 24.3 | 1.00× | 17% | 1.98 | 256/256 |
+| speculative, k=7 | 22.1 | 0.91× | 15% | 1.98 | 256/256 |
+
+- **Still identical to XL** at every k, with the rules on.
+- **The speedup drops from 1.92× to 1.34×.** Without the rules, greedy GPT-2
+  falls into loops, and a loop is easy for the draft to guess. Varied text
+  is harder: tokens per XL pass top out near 2, so only short drafts pay
+  off, and k = 2 is fastest. The playground defaults to k = 2 for this reason.
+- The table above is an honest upper bound for predictable text; this one
+  is the realistic figure for varied text with these two models.
 
 Full table: [`results/speculative_gpt2-xl.md`](results/speculative_gpt2-xl.md)
 

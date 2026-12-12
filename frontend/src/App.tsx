@@ -37,7 +37,7 @@ export default function App() {
 
   const [prompt, setPrompt] = useState(PRESETS[0]);
   const [mode, setMode] = useState<Mode>("speculative");
-  const [k, setK] = useState(5);
+  const [k, setK] = useState(2);  // fastest k on varied text (README)
   const [maxTokens, setMaxTokens] = useState(60);
   const [temperature, setTemperature] = useState(0);
   const [avoidRepetition, setAvoidRepetition] = useState(true);
@@ -148,7 +148,7 @@ export default function App() {
         <h1>GPT-2 small drafts. GPT-2 XL proofreads.</h1>
         <p className="lede">
           Speculative decoding: a small model guesses the next few words, and the big model checks all of its
-          guesses in a single pass. The text is word-for-word what XL writes alone, up to 2.6× faster. Running on{" "}
+          guesses in a single pass. The text is word-for-word what XL writes alone, about 1.3× faster. Running on{" "}
           <a href={REPO}>an inference engine written from scratch in C++ and CUDA</a>.
         </p>
       </header>
